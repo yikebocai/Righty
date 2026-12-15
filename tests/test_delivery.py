@@ -174,6 +174,49 @@ social="https://mp.weixin.qq.com/s/"
         self.squad = original
         self.assertEqual(self.change("reserve", version=2, channel="site")["status"], "publishing")
 
+    async def test_draft_check_never_grants_publication(self):
+        self.squad = replace(self.squad, draft_only={"wechat": ["article.html"]})
+        self.submit()
+        rev = self.rev
+        result = self.change("draft", version=1, channel="wechat")
+        self.assertEqual(result["action"], "save_draft_only")
+        self.assertFalse(result["publish_allowed"])
+        self.assertNotIn("reservation", result)
+        self.assertEqual(self.rev, rev)
+        with self.assertRaises(ValueError):
+            self.approve("site", "wechat")
+        with self.assertRaises(ValueError):
+            self.reserve("wechat")
+        with self.assertRaises(ValueError):
+            self.change("draft", version=1, channel="site")
+        self.file.write_text("edited")
+        with self.assertRaises(ValueError):
+            self.change("draft", version=1, channel="wechat")
+
+    async def test_draft_only_revokes_legacy_publication_without_claiming_outcome(self):
+        self.submit()
+        self.approve("social", "site")
+        pid = self.reserve("social")
+        self.squad = replace(self.squad, channels={"site": self.squad.channels["site"]},
+                             draft_only={"social": ["article.html"]})
+        st = self.store.status(self.id, self.project, 1, squad=self.squad)
+        old = st["latest"]["publications"]["social"]
+        self.assertEqual((old["status"], old["previous_status"]), ("revoked", "publishing"))
+        self.assertNotIn("outcome", old["attempts"][-1])
+        self.assertEqual(st["revision"], self.rev + 1)
+        self.rev = st["revision"]
+        with self.assertRaises(ValueError):
+            self.complete(pid, "published", "https://mp.weixin.qq.com/s/fake", "social")
+        with self.assertRaises(ValueError):
+            self.reserve("social")
+        self.assertEqual(self.complete(self.reserve(), "published",
+                                       "https://redig.ai/articles/test/")["status"], "published")
+
+    async def test_conflicting_draft_and_publication_channels_are_rejected(self):
+        self.config.write_text(self.config.read_text() + '\n[drafts.desk]\nsite=["article.html"]')
+        with self.assertRaisesRegex(ValueError, "draft-only"):
+            registry(self.config)
+
     async def test_invalid_channel_file_rules(self):
         source = self.config.read_text()
         for rule in ('unknown=["index.html"]', 'site=[]', 'site="article.html"', 'site=["../x"]'):

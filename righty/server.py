@@ -7,11 +7,19 @@ from urllib.parse import unquote, urlsplit
 
 from mcp import types
 from mcp.server.fastmcp import Context, FastMCP
+from pydantic import BaseModel, ConfigDict
 
 from .runs import SquadRuns
 from .config import registry
 from .squad import member_roster, squad_system_prompt
 from .runner import run, workspace
+
+
+class Assignment(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    member: str
+    task: str
+    context: str = ""
 
 
 def handoff(config: Path, command: str, key: str, project: Path, task: str, context: str) -> dict:
@@ -41,7 +49,7 @@ async def serve(config: Path, key: str):
     configured = registry(config)[1].get(key)
     # MCP supplies server instructions at initialization. Repeat them on run/resume
     # for clients that only surface individual tool results to the host model.
-    system_prompt = squad_system_prompt(suffix) if configured is not None else None
+    system_prompt = squad_system_prompt(suffix, configured) if configured is not None else None
     server = FastMCP(f"Righty / {key}", instructions=system_prompt)
     runs = SquadRuns(config, key)
 
@@ -54,9 +62,10 @@ async def serve(config: Path, key: str):
         squad = squads.get(key)
         if squad:
             return dict(runs.start(project, task, context, squad), leader="current Codex session",
-                        system_prompt=system_prompt, roster=member_roster(squad, bots), instructions=squad.instructions,
-                        channels=squad.channels,
-                        assignment_tool=f"assign_{suffix}", status_tool=f"status_{suffix}")
+                        system_prompt=squad_system_prompt(suffix, squad), roster=member_roster(squad, bots), instructions=squad.instructions,
+                        draft_only=squad.draft_only, channels=squad.channels,
+                        assignment_tool=f"assign_{suffix}", parallel_tool=f"assign_parallel_{suffix}",
+                        status_tool=f"status_{suffix}")
         bot = bots.get(key)
         if not bot:
             raise ValueError(f"{key} has been removed from the configuration.")
@@ -81,14 +90,24 @@ async def serve(config: Path, key: str):
             bots, squad = host_squad()
             return await runs.assign(run_id, project, squad, bots, member, task, context, revision, handoff)
 
+        @server.tool(name=f"assign_parallel_{suffix}")
+        async def assign_parallel(run_id: str, assignments: list[Assignment], revision: int,
+                                  ctx: Context) -> dict[str, object]:
+            """Run independent tasks for distinct members together. Use one revision for the
+            whole batch. No overlapping writes or dependencies. Check each result before continuing."""
+            project = await project_path(runs.project(run_id), ctx, startup_directory)
+            bots, squad = host_squad()
+            return await runs.assign_parallel(run_id, project, squad, bots,
+                                               [a.model_dump() for a in assignments], revision, handoff)
+
         @server.tool(name=f"status_{suffix}")
         async def status(run_id: str, cwd: str, ctx: Context, details: bool = False) -> dict[str, object]:
             """Resume a squad run. Request details for saved assignments, outputs and pending handoffs."""
             project = await project_path(cwd, ctx, startup_directory)
             bots, squad = host_squad()
-            return dict(runs.status(run_id, project, squad.max_handoffs, details),
-                        system_prompt=system_prompt, instructions=squad.instructions, roster=member_roster(squad, bots),
-                        channels=squad.channels)
+            return dict(runs.status(run_id, project, squad.max_handoffs, details, squad=squad),
+                        system_prompt=squad_system_prompt(suffix, squad), instructions=squad.instructions, roster=member_roster(squad, bots),
+                        draft_only=squad.draft_only, channels=squad.channels)
 
         @server.tool(name=f"recent_{suffix}")
         async def recent(cwd: str, ctx: Context, query: str = "") -> dict[str, object]:
@@ -112,6 +131,13 @@ async def serve(config: Path, key: str):
                          feedback: str, ctx: Context) -> dict[str, object]:
             """Reopen for user-requested changes. Invalidates approval and starts a fresh handoff budget."""
             return await change(ctx, cwd, run_id, revision, "revise", version=version, feedback=feedback)
+
+        if configured.draft_only:
+            @server.tool(name=f"check_draft_{suffix}")
+            async def check_draft(run_id: str, cwd: str, revision: int, version: int,
+                                  channel: str, ctx: Context) -> dict[str, object]:
+                """Check reviewed files for a draft. Save the draft only, then stop. Never publish."""
+                return await change(ctx, cwd, run_id, revision, "draft", version=version, channel=channel)
 
         @server.tool(name=f"approve_{suffix}")
         async def approve(run_id: str, cwd: str, revision: int, version: int, sha256: str,

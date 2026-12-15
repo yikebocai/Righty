@@ -69,6 +69,7 @@ class Squad:
     max_handoffs: int = 3
     channels: dict[str, str] = field(default_factory=dict)
     required_files: dict[str, list[str]] = field(default_factory=dict)
+    draft_only: dict[str, list[str]] = field(default_factory=dict)
 
 
 def expand_instructions(text: str, config: Path) -> str:
@@ -96,6 +97,9 @@ def registry(path: Path) -> tuple[dict[str, Bot], dict[str, Squad]]:
     publishing = config.get("publishing", {})
     if not isinstance(publishing, dict) or publishing.keys() - records.keys():
         raise ValueError("Each [publishing.id] must refer to a configured squad.")
+    drafts = config.get("drafts", {})
+    if not isinstance(drafts, dict) or drafts.keys() - records.keys():
+        raise ValueError("Each [drafts.id] must refer to a configured squad.")
     squads = {}
     names = {bot.name.casefold() for bot in bots.values()}
     for key, row in records.items():
@@ -108,7 +112,7 @@ def registry(path: Path) -> tuple[dict[str, Bot], dict[str, Squad]]:
             if isinstance(row, dict) and "leader" in row:
                 # Legacy bot leaders no longer participate unless explicitly listed in members.
                 row = {field: value for field, value in row.items() if field != "leader"}
-            squad = Squad(**row, channels=publishing.get(key, {}))
+            squad = Squad(**row, channels=publishing.get(key, {}), draft_only=drafts.get(key, {}))
         except TypeError as exc:
             raise ValueError(f"{key}: {exc}") from exc
         if (not isinstance(squad.name, str) or not squad.name.strip() or len(squad.name) > 64
@@ -133,7 +137,11 @@ def registry(path: Path) -> tuple[dict[str, Bot], dict[str, Squad]]:
                 raise ValueError(f"{key}: invalid publishing channel or HTTPS URL prefix: {channel}")
         if not isinstance(squad.required_files, dict) or squad.required_files.keys() - squad.channels.keys():
             raise ValueError(f"{key}: required_files must refer to configured publication channels")
-        for channel, patterns in squad.required_files.items():
+        if not isinstance(squad.draft_only, dict) or squad.draft_only.keys() & squad.channels.keys():
+            raise ValueError(f"{key}: draft-only destinations cannot be publishing channels")
+        for channel, patterns in (squad.required_files | squad.draft_only).items():
+            if not re.fullmatch(r"[a-z][a-z0-9-]*", channel):
+                raise ValueError(f"{key}: invalid destination name")
             if (not isinstance(patterns, list) or not patterns
                     or any(not isinstance(p, str) or not p.strip() or not Path(p).parts
                            or Path(p).is_absolute() or ".." in Path(p).parts for p in patterns)):

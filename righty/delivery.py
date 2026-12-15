@@ -79,7 +79,7 @@ def revise(state, version, feedback):
 
 
 def refresh(state, version):
-    states = [p["status"] for p in version["publications"].values()]
+    states = [p["status"] for p in version["publications"].values() if p["status"] != "revoked"]
     if "publishing" in states or "unknown" in states:
         status = "publishing"
     elif "published" in states:
@@ -89,11 +89,28 @@ def refresh(state, version):
     state["status"] = status
 
 
+def revoke_draft_publications(state, squad):
+    """Retire old permissions without making any claim about the external result."""
+    if not state.get("versions") or not squad.draft_only:
+        return False
+    item = state["versions"][-1]
+    changed = False
+    for name in squad.draft_only:
+        pub = item["publications"].get(name)
+        if pub and pub["status"] in ("pending", "failed", "publishing", "unknown"):
+            pub.update(previous_status=pub["status"], status="revoked", revoked_at=now(),
+                       reason="Draft only. Stop all publication actions. No retry.")
+            changed = True
+    if changed and state["status"] in ("approved", "publishing", "partially_published"):
+        refresh(state, item)
+    return changed
+
+
 def verify_required_files(state, item, squad, channels):
     project = Path(state["project"]).resolve()
     paths = [Path(f["path"]).resolve().relative_to(project) for f in item["files"]]
     for channel in channels:
-        for pattern in squad.required_files.get(channel, []):
+        for pattern in squad.draft_only.get(channel, squad.required_files.get(channel, [])):
             if not any(path.match(pattern) for path in paths):
                 raise ValueError(f"{channel}: missing reviewed file matching {pattern}. Submit a new version.")
 
@@ -134,10 +151,11 @@ def reserve(state, folder, squad, version, channel):
     return dict(action="update" if previous else "publish", channel=channel, **attempt)
 
 
-def complete(state, version, channel, publication_id, outcome, evidence):
+def complete(state, squad, version, channel, publication_id, outcome, evidence):
     item = current(state, version)
     pub = item["publications"].get(channel)
-    if (not pub or pub["status"] not in ("publishing", "unknown") or pub["attempts"][-1]["id"] != publication_id
+    if (channel not in squad.channels or not pub or pub["target"] != squad.channels[channel]
+            or pub["status"] not in ("publishing", "unknown") or pub["attempts"][-1]["id"] != publication_id
             or outcome not in ("published", "failed", "unknown") or not evidence.strip()):
         raise ValueError("Expected an outstanding publication ID and verified outcome or diagnostic")
     attempt = pub["attempts"][-1]

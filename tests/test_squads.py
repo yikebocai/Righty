@@ -50,18 +50,39 @@ class SquadTests(unittest.TestCase):
         coder = squad_member(article, "coder", bots["coder"]).instructions
         self.assertIn("/articles/article.css", coder)
         self.assertIn("redig-entry.html", coder)
+        self.assertIn("articles/agent-feature-engineering/index.html", coder)
+        self.assertIn("articles/vibe-coding-million-lines/index.html", coder)
+        self.assertNotIn("check_draft_wechat_article", coder)
         self.assertNotIn("git push origin main", coder)
         self.assertIn("git push origin main", article.instructions)
         self.assertNotIn(template, bots["coder"].instructions)
         self.assertIs(squad_member(squads["studio"], "coder", bots["coder"]), bots["coder"])
         for key in article.members:
-            if key != "coder":
+            if key not in ("coder", "reviewer"):
                 self.assertIs(squad_member(article, key, bots[key]), bots[key])
+
+    def test_redig_review_is_scoped_to_the_article_reviewer(self):
+        bots, squads = registry(DEFAULTS)
+        article = squads["wechat-article"]
+        reviewer = bots["reviewer"]
+        role = squad_member(article, "reviewer", reviewer)
+        self.assertTrue(role.instructions.startswith(reviewer.instructions.rstrip()))
+        self.assertIn("article.html", role.instructions)
+        self.assertIn("整页截图", role.instructions)
+        self.assertIn("证据不足", role.instructions)
+        self.assertNotIn("git push", role.instructions)
+        self.assertNotIn("公众号固定排版", role.instructions)
+        self.assertNotIn("Redig 转版复核", reviewer.instructions)
+        self.assertNotIn("Redig 转版复核", squad_member(article, "coder", bots["coder"]).instructions)
 
     def test_wechat_cover_is_a_leader_task_and_required_for_wechat(self):
         bots, squads = registry(DEFAULTS)
         article = squads["wechat-article"]
         self.assertIn("内置图像生成工具", article.instructions)
+        self.assertEqual(set(article.channels), {"redig"})
+        self.assertEqual(article.draft_only, {"wechat": ["article.html", "cover.png"]})
+        self.assertIn("check_draft_wechat_article", article.instructions)
+        self.assertIn("一律禁止点击", article.instructions)
         for key in article.members:
             self.assertNotIn("内置图像生成工具", squad_member(article, key, bots[key]).instructions)
         state = {"project": str(self.project)}

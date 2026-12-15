@@ -11,6 +11,7 @@
 | `@Creator` | Antigravity CLI (`agy`) | Gemini 4 Neon Medium，负责创作、改写和编辑 |
 | `@Tasker` | Grok CLI (`grok`) | Grok 4.7，推理强度 high，负责轻量任务和事实核对 |
 | `@Researcher` | Antigravity CLI (`agy`) | Gemini 4 Hydrogen High，负责调研 |
+| `@Architect` | Codex CLI (`codex exec`) | 使用 `gpt-6.3-astra` 设计技术方案和系统架构，推理强度为 `max` |
 | `@Coder` | Codex CLI (`codex exec`) | 使用 `gpt-6.3-astra` 编码和审查，推理强度为 `high` |
 | `@Reviewer` | Antigravity CLI (`agy`) | Gemini 4 Carbon Medium，独立审核质量和风险 |
 
@@ -53,7 +54,7 @@ idle_timeout = 600
 
 用 `provider` 选择 `agy`、`grok` 或 `codex`。三者都可配置 `model` 和 `effort`，省略的字段由 CLI 自行决定。Righty 会原样传递模型 ID，包括 `gemini-4-neon-high` 这类带档位的名称。`effort` 分别对应 Antigravity 的 `--effort`、Grok 的 `--reasoning-effort` 和 Codex 的 `model_reasoning_effort`。
 
-Coder 默认使用 `model = "gpt-6.3-astra"` 和 `effort = "high"`。模型是否可用取决于 CLI 版本和账号。如果本机安装了多个版本，可在该角色的配置表中用 `executable` 指定 CLI 可执行文件的绝对路径。省略时，Righty 按 `PATH` 查找对应的 CLI。
+Architect 和 Coder 默认使用 `model = "gpt-6.3-astra"`。Architect 使用 `effort = "max"`，Coder 使用 `effort = "high"`。模型是否可用取决于 CLI 版本和账号。如果本机安装了多个版本，可在该角色的配置表中用 `executable` 指定 CLI 可执行文件的绝对路径。省略时，Righty 按 `PATH` 查找对应的 CLI。
 
 修改 CLI、模型、指令、推理强度或超时后，下次调用即会读取。新增、改名或删除角色后，在仓库目录重新运行 `uv run --locked righty sync`。也可以用 `righty --config /absolute/path/bots.toml sync` 选择配置文件。同步生成的 marketplace 默认位于 `~/.local/share/righty`，插件使用安装时的 Python 环境。移动仓库或重建环境后请再同步一次。
 
@@ -83,13 +84,19 @@ max_handoffs = 3
 
 代办只限当前失败的这一项。队长用 `record_fallback_<小队名>` 登记代办结果后继续分派。程序会校验资格、单独记录代办并清除本次资格，拒绝对空任务或尚未解决的分派直接结单。插件无法检查宿主在工具之外自行完成的工作。
 
-小队串行分派，默认额度为 3 次成功的成员交付。失败、中断和队长代办都不占用额度。每个 Bot 沿用自己的 CLI、模型和超时，运行记录会保存任务、分派和交付物以便重启后继续。
+### 并发分派
 
-每次分派必须携带运行 ID 和修订号。响应丢失时，用原修订号重发同一次请求；确认已有结果后，再用最新修订号发起下一次分派。选中可写成员时，由当前会话的 shell 执行该项任务。
+例如「@Studio，让 Researcher 比较两种存储方案，同时让 Tasker 整理已有需求。两人都返回后，再让 Coder 给出实施建议。」
+
+队长通过一次 `assign_parallel_<小队名>` 分派互相独立的任务。`assignments` 每项包含成员 `member`、任务 `task` 和可选的 `context`，同一批中每位成员只出现一次。单人任务继续使用 `assign_<小队名>`。成员共享工作目录，Righty 不隔离文件写入。需要前序结果或会改动同一文件的任务应分步执行。
+
+整批共用一个运行 ID 和起始修订号。只要包含可写成员，Codex 就在当前会话中执行一条批量命令。各成员使用自己的 CLI、模型和超时设置，结果完成一项就保存一项，最终按分派顺序返回。断线后可用 `status_<小队名>` 和 `details=true` 查看记录。响应丢失时，用原修订号和原任务列表重发同一次请求。下一步使用返回的最新修订号。
+
+分派前检查剩余额度能否容纳整批，默认额度为 3 次。每个成功的成员交付占 1 次，失败、中断和队长代办不计入。部分失败时暂停后续步骤，仅对 `failed_assignments` 中未解决的成员重派原任务。每个成员的连续失败次数和代办资格单独计算。
 
 ## 配置示例
 
-如果默认配置文件不存在，首次执行 `uv run --locked righty sync` 会创建以下目录和文件。下方示例定义了五个 Bot 和一个小队。包含 Studio 的完整配置见 [defaults.toml](righty/defaults.toml) 和 [instructions/](righty/instructions)。
+如果默认配置文件不存在，首次执行 `uv run --locked righty sync` 会创建以下目录和文件。下方示例定义了六个 Bot 和一个小队。包含 Studio 的完整配置见 [defaults.toml](righty/defaults.toml) 和 [instructions/](righty/instructions)。
 
 ```text
 ~/.config/righty/
@@ -132,6 +139,13 @@ provider = "agy"
 model = "gemini-4-carbon-medium"
 instructions = "对照目标独立审核，给出结论和每个问题的依据。"
 
+[bots.architect]
+name = "Architect"
+provider = "codex"
+model = "gpt-6.3-astra"
+effort = "max"
+instructions = "根据目标和约束设计技术方案，解释关键取舍、实施步骤和验收标准。默认只提供设计。"
+
 [bots.coder]
 name = "Coder"
 provider = "codex"
@@ -142,7 +156,7 @@ instructions = "按要求实现变更，说明验证结果。"
 [squads.wechat-article]
 name = "WeChat-Article"
 members = ["researcher", "tasker", "creator", "reviewer", "coder"]
-max_handoffs = 9
+max_handoffs = 11
 instructions = """
 @include instructions/wechat-article.md
 @include instructions/wechat-cover.md
@@ -151,12 +165,13 @@ instructions = """
 @include instructions/wechat-style.md
 """
 
-[squads.wechat-article.required_files]
+[drafts.wechat-article]
 wechat = ["article.html", "cover.png"]
+
+[squads.wechat-article.required_files]
 redig = ["articles/*/index.html", "redig-entry.html"]
 
 [publishing.wechat-article]
-wechat = "https://mp.weixin.qq.com/s/"
 redig = "https://redig.ai/articles/"
 ```
 
@@ -170,9 +185,11 @@ Codex 队长读取小队的全部指令。用 `## @coder` 标记的段落还会�
 
 ```markdown
 ## 创作与审核
-Researcher 收集来源，Tasker 交叉核查关键事实。
+材料充分时，并发安排 Researcher 收集来源、Tasker 独立核查关键事实。
 Creator 撰写初稿，Reviewer 明确给出通过结论或必须修改的内容。
 审校通过后，先让 Coder 生成微信版 article.html，再制作 Redig 页面和目录条目。
+主编将两份 HTML 和 1280px、390px、320px 下的整页截图交给 Reviewer 复核。
+发现差异交回 Coder 修改，重新渲染后再请 Reviewer 复核，通过后提交人审。
 将文稿、微信封面、两份预览、目录条目和相关资源一起提交人工审核，等待用户反馈。
 ```
 
@@ -181,7 +198,9 @@ Creator 撰写初稿，Reviewer 明确给出通过结论或必须修改的内容
 ```markdown
 ## 微信公众号封面
 交付微信版时，Codex 主编根据审定稿用内置图像生成工具创作一张横版封面。
-将主体放在中央，兼顾宽幅和方形裁切。保存为稿件目录下的 cover.png。
+选取能表达文章核心观点的具体场景。整张图无文字、字母、数字、标识或水印。
+生成后和复用前检查原图及宽幅、方形裁切。发现字样、偏题或主体被裁掉时重新生成。
+将通过检查的图片保存为稿件目录下的 cover.png。
 封面与 article.html 一起送审，换图后重新送审。只做网站时跳过。
 ```
 
@@ -189,20 +208,26 @@ Creator 撰写初稿，Reviewer 明确给出通过结论或必须修改的内容
 
 ```markdown
 ## @coder
-制作 Redig 版时，参照 my-website/articles/ 下已有文章的结构。
+制作 Redig 版时，先读取 my-website/articles/ 下另外两篇已上线的公众号文章。
+采用站内已有结构和样式，保留全文的信息与视觉层次。
 生成 my-website/articles/<slug>/index.html，复用 /brand.css 和 /articles/article.css。
 在稿件目录的 redig-entry.html 中保存一条完整的列表项，保留网站原目录不动。
 去掉微信复制按钮和内联样式。不要提交或推送。
+
+## @reviewer
+复核 Redig 转版时，逐段对照原始 article.html、最新网站 HTML 和两版桌面及手机整页截图。
+允许网站样式和导航差异，检查内容、顺序、强调、配图、链接和可读性，注明问题位置与宽度。
+给出通过、需修改或证据不足的结论。仅通过后送人审。
 ```
 
 #### [`instructions/wechat-publish.md`](righty/instructions/wechat-publish.md)
 
 ```markdown
 ## Codex 队长负责发布
-微信端由 Codex 用内置 Computer Use 操作默认浏览器。核对账号，填写指定作者。
+微信端先调用 check_draft_wechat_article，再由 Codex 用 Computer Use 核对账号和作者。
 从 article.html 复制富文本并粘贴到编辑器，单独上传同一版 cover.png 并核对裁切。
-保存草稿，确认封面已保留，返回核验过的读者预览链接。
-微信预览不正式发表。用户授权网站发布时，仅为 redig 登记发布操作。
+只保存草稿，确认已保存后立即停止。严禁点击发表、发布、群发、定时或确认入口。
+按钮含义不明确时停止操作。用户授权网站发布时，仅为 redig 登记发布操作。
 将审定条目合入 articles/index.html，更新 sitemap.xml，只提交本篇变更。
 推送网站仓库的 main 分支触发 Vercel 自动部署，核验线上文章后记录正式链接。
 结果不明时先核实，避免重复发布。
@@ -228,13 +253,13 @@ Creator 撰写初稿，Reviewer 明确给出通过结论或必须修改的内容
 
 可以从包含稿件和 `my-website` 的共同工作区启动，也可以直接打开 `my-website` 并将稿件放入 `drafts/`。默认先生成微信版 `article.html`，再生成网站版 `my-website/articles/<slug>/index.html`。网站目录条目 `redig-entry.html` 先保存在稿件目录。Codex 主编用内置图像生成工具制作一张微信封面 `cover.png`，与两份预览一起交给用户审核。仅换封面时复用正文，单独发布网站时无需微信封面。可选的 `required_files` 按渠道指定要纳入审核的文件，每个相对路径模式都要匹配至少一个项目内的送审文件。授权与开始发布时都会检查。仅有微信稿的旧版本需要补做网站版并送审后才能发布到网站。
 
-可在本机 `instructions/wechat-publish.md` 或本次请求中指定公众号作者。用户要微信预览时，Codex 用内置 Computer Use 操作默认浏览器，粘贴富文本、单独上传封面、保存草稿并返回核验过的官方预览链接。若平台无法提供链接，说明具体原因。正式发表需要另行明确授权。
+**微信公众号只保存草稿。** 在本机 `instructions/wechat-publish.md` 或本次请求中指定作者。`[drafts.wechat-article]` 定义草稿必需的 HTML 和封面。主编先校验文件，再用 Computer Use 在默认浏览器保存草稿，确认保存后立即停止。Righty 拒绝微信正式发布请求，恢复任务时撤销未完成的旧发布授权。浏览器操作由宿主遵循指令执行，Righty 无法禁用网页上的按钮。
 
-微信预览和 redig.ai 正式发布同时进行时，只给 `redig` 正式发布授权。Codex 更新文章目录和站点地图，只提交本篇变更，推送网站仓库的 `main` 分支。Vercel 自动部署后，Codex 核对线上文章，分开报告两个渠道的结果。
+微信草稿和 redig.ai 正式发布同时进行时，只给 `redig` 正式发布授权。Codex 更新文章目录和站点地图，只提交本篇变更，推送网站仓库的 `main` 分支。Vercel 自动部署后，Codex 核对线上文章，分开报告两个渠道的结果。
 
 1. 点名 `@WeChat-Article` 创作。审校和排版完成后，主编通过 `submit_review_wechat_article` 登记项目内的交付文件，保存版本快照和 SHA-256，停在 `awaiting_review`。默认交付本地预览。
-2. 在原对话提意见，或在同一项目点名小队并给出文章标题和版本。主编通过 `recent_wechat_article` 和 `status_wechat_article` 恢复原任务。每轮人工修改都有独立分派额度。调整排版只调用 Coder，内容修改重新经过创作、审校和排版。新版本需要重新人审。
-3. 只说“审核通过”不会授权发布。可以说“@WeChat-Article，Multica 文章 v2 审核通过，只发布到 redig.ai”。之后可追加“把同一版也发布到微信公众号”，无需重新创作。
+2. 在原对话提意见，或在同一项目点名小队并给出文章标题和版本。主编通过 `recent_wechat_article` 和 `status_wechat_article` 恢复原任务。每轮人工修改都有独立分派额度。排版调整由 Coder 处理，内容修改重新经过创作、审校和排版。每次 Redig 转版或返修后，Reviewer 重新对照原始 HTML 复核整篇。新版本需要重新人审。
+3. 只说“审核通过”不会授权发布。可以说“@WeChat-Article，Multica 文章 v2 审核通过，只发布到 redig.ai”。之后可追加“把同一版保存到公众号草稿箱”，无需重新创作。
 
 主编记录用户原话、版本、哈希和选定渠道。用户身份和真实意图由宿主判断。Python 校验源文件与快照、渠道及发布记录后，才为单一渠道登记一次发布操作。Codex 主编通过 Computer Use 操作微信公众号，通过网站仓库和部署流程发布网站。工具只管理本地状态，不会自行发文或推送代码。
 

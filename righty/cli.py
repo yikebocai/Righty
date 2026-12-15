@@ -11,6 +11,7 @@ import tempfile
 from pathlib import Path
 
 from .config import Bot, Squad, registry
+from .squad import draft_policy
 
 
 def write(path: Path, content: str):
@@ -67,6 +68,8 @@ last_event and conversation_id before deciding how to handle a timeout.
 """
     if isinstance(bot, Squad):
         suffix = key.replace("-", "_")
+        if bot.draft_only:
+            skill += f"\n{draft_policy(bot)}\nBefore editing a draft call check_draft_{suffix}.\n"
         skill += f"""
 The current Codex session leads every squad. Read its squad instructions and roster.
 For edits, approval or publication of existing work, skip {tool}. Use recent_{suffix}
@@ -75,11 +78,14 @@ For a resumed run call status_{suffix} with the original cwd, run_id and details
 to retrieve assignments, outputs and current instructions. Use the user's request,
 the squad instructions, each member's instructions and the latest real result to
 decide whether to assign more work, handle a host action, pause for input, or finish.
-Call assign_{suffix} with the chosen member, concrete task, relevant previous results,
-the same run_id and the revision for this assignment. When retrying delivery of the
+Use assign_parallel_{suffix} for independent tasks with distinct members and disjoint
+writes. Pass assignments as a list of member, task and context objects. Use assign_{suffix}
+for one task or when the next task needs earlier results. Keep the same run_id and
+pass the latest revision once per batch. When retrying delivery of the
 same request, reuse its original revision. Inspect the snapshot and saved outputs
 before using a newer revision to start another assignment.
-Complete any requires_host_execution handoff in the host shell and inspect its result.
+Execute a requires_host_execution handoff once, including for a whole batch. Inspect
+all results. Retry only failed_assignments after checking for partial effects.
 If disconnected while awaiting_host, recover the pending command from status details.
 If that command cannot be run, release it with cancel_pending_{suffix} and record why.
 Only completed assignments count toward the budget. Resume recoverable failures on
@@ -97,10 +103,17 @@ For ordinary work, record the verified result with finish_{suffix} and report it
         "env": {"PATH": os.pathsep.join(p for p in os.get_exec_path() if os.path.isabs(p))},
         "tool_timeout_sec": 3610,
     }}})
-    version = "0.1.0+" + hashlib.sha256((bot.name + skill + mcp).encode()).hexdigest()[:12]
+    interface = {"displayName": bot.name, "shortDescription": description}
+    icon_path = Path(__file__).with_name("icons") / f"{key}.svg"
+    icon = ""
+    if icon_path.is_file():
+        icon = icon_path.read_text(encoding="utf-8")
+        write(folder / "assets/icon.svg", icon)
+        interface.update(composerIcon="./assets/icon.svg", logo="./assets/icon.svg")
+    version = "0.1.0+" + hashlib.sha256((bot.name + skill + mcp + icon).encode()).hexdigest()[:12]
     manifest = {"name": key, "version": version, "description": description,
                 "skills": "./skills/", "mcpServers": "./.mcp.json",
-                "interface": {"displayName": bot.name, "shortDescription": description}}
+                "interface": interface}
     write(folder / ".mcp.json", mcp)
     write(folder / "skills" / f"delegate-{key}" / "SKILL.md", skill)
     write(folder / ".codex-plugin/plugin.json", dump(manifest))
@@ -164,6 +177,8 @@ def main():
     server.add_argument("key")
     write_cmd = commands.add_parser("run-write", help="Run a write-capable bot in the host shell")
     write_cmd.add_argument("key")
+    parallel = commands.add_parser("run-parallel", help="Run a saved parallel squad handoff")
+    parallel.add_argument("key")
     args = parser.parse_args()
     try:
         config = args.config.expanduser().resolve()
@@ -173,6 +188,19 @@ def main():
         elif args.command == "serve":
             from .server import serve
             asyncio.run(serve(config, args.key))
+        elif args.command == "run-parallel":
+            from .runs import SquadRuns
+            bots, squads = registry(config)
+            ref = json.load(sys.stdin)
+            if (not isinstance(ref, dict) or ref.get("squad") != args.key or args.key not in squads
+                    or not isinstance(ref.get("run_id"), str) or type(ref.get("revision")) is not int):
+                raise ValueError("Invalid parallel squad reference")
+            runs = SquadRuns(config, args.key)
+            operation = runs.execute_parallel_host(ref, Path.cwd(), squads[args.key], bots)
+            result = asyncio.run(host_execution(operation))
+            print(dump(result))
+            if result["status"] not in ("ready", "revising"):
+                raise SystemExit(1)
         elif args.command == "run-write":
             from .runner import run
             bots, squads = registry(config)

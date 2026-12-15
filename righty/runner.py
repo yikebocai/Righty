@@ -189,8 +189,9 @@ async def cleanup_group(launch):
 
 
 async def run(key: str, bot: Bot, cwd: Path, task: str, context: str,
-              *, schema: dict | None = None, grok_disable_tools: bool = False) -> dict:
-    result = {"run_id": str(uuid.uuid4()), "bot": key, "provider": bot.provider,
+              *, schema: dict | None = None, grok_disable_tools: bool = False,
+              worker_id: uuid.UUID | None = None) -> dict:
+    result = {"run_id": str(worker_id or uuid.uuid4()), "bot": key, "provider": bot.provider,
               "requested_model": bot.model or None, "requested_effort": bot.effort or None}
     progress = None
     try:

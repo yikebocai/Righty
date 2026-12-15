@@ -11,6 +11,7 @@ Pick a bot with `@` in the Codex desktop app to delegate a task to a local CLI. 
 | `@Creator` | Antigravity (`agy`) | Create, adapt and edit content with Gemini 4 Neon Medium |
 | `@Tasker` | Grok (`grok`) | Handle lightweight tasks and fact checks with Grok 4.7 and high reasoning effort |
 | `@Researcher` | Antigravity (`agy`) | Research and check sources with Gemini 4 Hydrogen High |
+| `@Architect` | Codex (`codex exec`) | Design technical solutions and system architecture with `gpt-6.3-astra` and max reasoning effort |
 | `@Coder` | Codex (`codex exec`) | Implement or review code with `gpt-6.3-astra` and high reasoning effort |
 | `@Reviewer` | Antigravity (`agy`) | Assess quality and risks independently with Gemini 4 Carbon Medium |
 
@@ -51,7 +52,7 @@ idle_timeout = 600
 
 Use `provider` to select `agy`, `grok` or `codex`. All three accept optional `model` and `effort` fields. Omit either field to leave that choice to the CLI. Righty passes model IDs unchanged, including Antigravity IDs such as `gemini-4-neon-high`. It maps `effort` to `--effort` for Antigravity, `--reasoning-effort` for Grok and `model_reasoning_effort` for Codex.
 
-Coder defaults to `model = "gpt-6.3-astra"` and `effort = "high"`. Model availability depends on your CLI version and account. If you have multiple installations, set `executable` to the absolute path of the CLI binary in that bot's table. Otherwise Righty looks up the provider on `PATH`.
+Architect and Coder both use `model = "gpt-6.3-astra"` by default. Architect uses `effort = "max"` and Coder uses `effort = "high"`. Model availability depends on your CLI version and account. If you have multiple installations, set `executable` to the absolute path of the CLI binary in that bot's table. Otherwise Righty looks up the provider on `PATH`.
 
 Changes to the provider, model, effort, instructions or timeout take effect on the next call. After adding, renaming or removing a bot, run `uv run --locked righty sync` from the repository. To use a different configuration file, run `uv run --locked righty --config /absolute/path/bots.toml sync`. The generated marketplace lives in `~/.local/share/righty` by default. Sync again after moving the checkout or rebuilding its Python environment.
 
@@ -81,13 +82,19 @@ After an execution error, Codex checks for partial effects before retrying the s
 
 Codex may then cover that assignment alone and must record the output with `record_fallback_<squad>` before continuing. Righty checks eligibility, records the leader separately and clears the permission. It rejects finishing an empty run or an unresolved assignment. It cannot inspect work the host does outside the plugin.
 
-Assignments run one at a time. The default budget is three completed member assignments. Failed attempts, interruptions and leader substitutions do not spend that budget. Each member uses its own CLI, model and timeout. Runs save their brief, assignments and results across restarts.
+### Parallel assignments
 
-Each assignment requires its run ID and revision. Resend the same revision when retrying a request after a lost response. Check the saved outcome before using the latest revision for another assignment. When Codex selects a write-capable member, the current session’s shell executes that assignment.
+Try “@Studio, have Researcher compare two storage options while Tasker lists the current requirements. Have Coder propose an implementation after both report back.”
+
+Codex groups independent work in one `assign_parallel_<squad>` call. Each item in `assignments` has a distinct `member`, a `task` and optional `context`. Use `assign_<squad>` for one member. Members share the working directory. Keep tasks that depend on earlier output or change the same files in separate steps. Righty does not isolate writes.
+
+One batch uses one run ID and one starting revision. If any member is write-capable, Codex executes a single host command for the batch. Each member uses its own CLI, model and timeout. Righty saves each result as it arrives and returns the results in assignment order. Check `status_<squad>` with `details=true` after a disconnect. Replay a lost request with the original revision and identical assignments. Use the returned revision for new work.
+
+The entire batch must fit the remaining budget (three successful assignments by default). Each success costs one handoff. Errors, interruptions and leader substitutions cost none. A partial failure blocks further steps. Retry only the outstanding members in `failed_assignments`, keeping their task text unchanged. Check substitution eligibility separately for each member.
 
 ## Configuration example
 
-The first `uv run --locked righty sync` creates this layout when the default configuration is missing. The example defines five bots and one squad. For the full defaults, including Studio, see [defaults.toml](righty/defaults.toml) and [instructions/](righty/instructions).
+The first `uv run --locked righty sync` creates this layout when the default configuration is missing. The example defines six bots and one squad. For the full defaults, including Studio, see [defaults.toml](righty/defaults.toml) and [instructions/](righty/instructions).
 
 ```text
 ~/.config/righty/
@@ -130,6 +137,13 @@ provider = "agy"
 model = "gemini-4-carbon-medium"
 instructions = "Check the work against its goals. Cite evidence for each finding."
 
+[bots.architect]
+name = "Architect"
+provider = "codex"
+model = "gpt-6.3-astra"
+effort = "max"
+instructions = "Design a solution within the project constraints. Explain trade-offs, rollout and acceptance criteria. Provide a design only unless asked to implement it."
+
 [bots.coder]
 name = "Coder"
 provider = "codex"
@@ -140,7 +154,7 @@ instructions = "Implement the requested changes and report what you verified."
 [squads.wechat-article]
 name = "WeChat-Article"
 members = ["researcher", "tasker", "creator", "reviewer", "coder"]
-max_handoffs = 9
+max_handoffs = 11
 instructions = """
 @include instructions/wechat-article.md
 @include instructions/wechat-cover.md
@@ -149,12 +163,13 @@ instructions = """
 @include instructions/wechat-style.md
 """
 
-[squads.wechat-article.required_files]
+[drafts.wechat-article]
 wechat = ["article.html", "cover.png"]
+
+[squads.wechat-article.required_files]
 redig = ["articles/*/index.html", "redig-entry.html"]
 
 [publishing.wechat-article]
-wechat = "https://mp.weixin.qq.com/s/"
 redig = "https://redig.ai/articles/"
 ```
 
@@ -168,9 +183,11 @@ Codex reads the full squad brief. A heading such as `## @coder` also sends that 
 
 ```markdown
 ## Editorial workflow
-Ask Researcher to gather sources and Tasker to check the key claims.
+Run research and independent fact checks in parallel when both have the necessary material.
 Creator drafts the article. Reviewer flags required changes or approves the draft.
 After review, ask Coder for article.html first, then the Redig page and index entry.
+Give Reviewer both HTML files and full-page screenshots at 1280, 390 and 320 px.
+Send issues back to Coder and repeat the review on the latest rendering before human review.
 Submit the draft, the WeChat cover, both previews, the entry and any assets for human review. Stop here.
 ```
 
@@ -179,7 +196,10 @@ Submit the draft, the WeChat cover, both previews, the entry and any assets for 
 ```markdown
 ## WeChat cover
 For WeChat, the Codex leader uses built-in image generation to create one cover
-from the reviewed article. Center the subject for landscape and square crops.
+depicting a specific scene that conveys the article’s central idea. Use no text,
+letters, numbers, logos or watermarks, even on screens or in the background.
+Check the full image and both landscape and square crops before use or reuse.
+Regenerate if text appears, the scene is generic or the subject is cut off.
 Save cover.png beside article.html and submit both for review. Review replacements
 as a new version. Skip the cover for website-only requests.
 ```
@@ -188,20 +208,27 @@ as a new version. Skip the cover for website-only requests.
 
 ```markdown
 ## @coder
-For Redig, follow the existing layout in my-website/articles/.
+For Redig, read two other published articles in my-website/articles/.
+Reuse their layout and shared styles. Preserve the meaning and visual hierarchy of the full article.
 Build my-website/articles/<slug>/index.html using /brand.css and /articles/article.css.
 Save one list item in redig-entry.html beside the draft. Leave the site index untouched.
 Omit WeChat controls and inline styles. Do not commit or push.
+
+## @reviewer
+For Redig conversion reviews, compare the entire original article.html with the latest
+Redig HTML and paired desktop and mobile screenshots. Allow site styling and navigation.
+Check content, order, emphasis, media, links and readability. Report the affected passage
+and width. Return pass, changes needed or insufficient evidence. Only a pass goes to human review.
 ```
 
 #### [`instructions/wechat-publish.md`](righty/instructions/wechat-publish.md)
 
 ```markdown
 ## Publication by the Codex leader
-For WeChat, use Codex Computer Use in the default browser. Verify the account,
+For WeChat, call check_draft_wechat_article first. Use Computer Use to verify the account,
 set the requested author and paste the rendered rich text copied from article.html.
-Upload the reviewed cover.png separately and check the crops. Save the draft,
-verify its cover and return the reader preview link. Stop before publication.
+Upload cover.png and check the crops. Save the draft and stop. Never click Publish,
+Send or Schedule, even to inspect the next screen. Stop if a control is unclear.
 For an approved Redig release, reserve only redig. Merge the entry into articles/index.html,
 update sitemap.xml and commit only this article's changes. Push main to trigger Vercel.
 Verify the live article and record its URL. Check uncertain outcomes before retrying.
@@ -227,13 +254,13 @@ Sync preserves existing configurations. To upgrade, copy any missing files from 
 
 Start from a workspace containing the drafts and `my-website`, or open `my-website` directly and keep drafts under `drafts/`. Coder creates the WeChat preview in `article.html`, then builds `my-website/articles/<slug>/index.html` and a separate `redig-entry.html` in the draft folder. The Codex leader uses built-in image generation to create one WeChat cover, `cover.png`. Review it alongside both previews. Replacing only the cover reuses the article. Website-only releases do not require a WeChat cover. The optional `required_files` table lists relative path patterns per channel. Each pattern must match at least one reviewed project file at authorization and again before publication. For older WeChat-only drafts, add the site preview and submit a new version before publishing to Redig.
 
-For a WeChat preview, specify the author in your local `instructions/wechat-publish.md` or your request. Codex uses Computer Use in the default browser to paste the formatted article, upload the cover separately, save a draft and return a verified preview link when available. Public WeChat publication requires a separate explicit request.
+**WeChat is draft-only.** Specify the author in your local `instructions/wechat-publish.md` or your request. The `[drafts.wechat-article]` table requires reviewed HTML and a cover. The leader checks these files before opening the editor, saves the draft and stops. Righty rejects WeChat publication requests and revokes outstanding publication permissions on resume. Computer Use follows the host instructions. Righty cannot disable controls in the browser.
 
-For a WeChat preview plus an authorized redig.ai release, only `redig` receives publication authorization. Codex updates the article index and sitemap, commits only the article's changes and pushes the website's `main` branch. Vercel deploys automatically. Codex checks the live article and reports both outcomes separately.
+For a WeChat draft plus an authorized redig.ai release, only `redig` receives publication authorization. Codex updates the article index and sitemap, commits only the article's changes and pushes the website's `main` branch. Vercel deploys automatically. Codex checks the live article and reports both outcomes separately.
 
 1. Ask `@WeChat-Article` for a draft. After editorial review and formatting, Codex calls `submit_review_wechat_article` with project files. This saves versioned snapshots and SHA-256 checksums and stops at `awaiting_review`. The default preview is local.
-2. Give feedback in the same conversation, or mention the squad with the article title and version in the same project. Codex uses `recent_wechat_article` and `status_wechat_article` to resume. Each revision reopens the handoff budget. Layout changes go to Coder. Content changes go through writing, review and formatting. A new version needs new approval.
-3. Human approval alone authorizes no channels. Example request: “@WeChat-Article I approve v2 of the Multica article. Publish it to redig.ai only.” A later request can add WeChat without rewriting the article.
+2. Give feedback in the same conversation, or mention the squad with the article title and version in the same project. Codex uses `recent_wechat_article` and `status_wechat_article` to resume. Each revision reopens the handoff budget. Layout changes go to Coder. Content changes go through writing, review and formatting. Reviewer checks the full Redig page after each conversion or layout fix. A new version needs new approval.
+3. Human approval alone authorizes no channels. Example request: “@WeChat-Article I approve v2 of the Multica article. Publish it to redig.ai only.” A later request can save the same version as a WeChat draft.
 
 The host records the human message, version, digest and selected channels. Python trusts the host to identify an authentic user instruction. It checks the files and channel before issuing an exclusive reservation. Codex performs the external steps using Computer Use for WeChat or the site's repository and deployment workflow. The tools themselves store state locally and do not send posts or push commits.
 

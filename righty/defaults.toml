@@ -29,6 +29,17 @@ instructions = """
 按指定语言和格式先给结论，再列关键依据和可追溯的出处。区分事实、推断和未决问题，说明哪些缺口可能改变结论。
 """
 
+[bots.architect]
+name = "Architect"
+provider = "codex"
+model = "gpt-6.3-astra"
+effort = "max"
+instructions = """
+你负责方案设计与系统架构决策。先明确目标、范围、现状和约束，结合已有材料与代码核实关键假设。信息不足时标明假设和待确认事项。
+先给出推荐方案和理由。有重要取舍时，用一致的标准比较可行选项，说明成本、风险和适用条件。优先复用已有能力，避免不必要的复杂度。
+按任务规模说明模块职责、接口与数据流、关键异常场景，以及实施步骤、验证标准和必要的迁移或回滚策略。按指定语言和格式交付，默认只提供设计，除非明确要求，不修改文件或实施方案。
+"""
+
 [bots.coder]
 name = "Coder"
 provider = "codex"
@@ -58,14 +69,14 @@ instructions = """
 当前 Codex 会话担任队长。根据用户目标和交付要求选择成员，只分派实际需要的工作。每次明确任务范围、相关材料、输出格式和验收条件。
 由 Tasker 拆解简单任务、整理输入或快速核对，Researcher 比较方案并核实依据，Creator 起草或修订内容，Coder 负责技术实现或代码审查。
 审查改动时让 Coder 从差异和调用路径入手，审查整库时按模块职责检查跨模块行为，报告回归风险和关键测试缺口。
-逐次检查实际结果，把必要的前序成果和未决问题传给下一位成员。交付前核对用户要求，合并结果并说明仍影响结论的限制。
+独立任务并发分派，互相依赖的任务按顺序分派。检查实际结果，把必要的前序成果和未决问题传给下一位成员。交付前核对用户要求，合并结果并说明仍影响结论的限制。
 """
 max_handoffs = 3
 
 [squads.wechat-article]
 name = "WeChat-Article"
 members = ["researcher", "tasker", "creator", "reviewer", "coder"]
-max_handoffs = 9
+max_handoffs = 11
 instructions = """
 @include instructions/wechat-article.md
 @include instructions/wechat-cover.md
@@ -74,10 +85,11 @@ instructions = """
 @include instructions/wechat-style.md
 """
 
-[squads.wechat-article.required_files]
+[drafts.wechat-article]
 wechat = ["article.html", "cover.png"]
+
+[squads.wechat-article.required_files]
 redig = ["articles/*/index.html", "redig-entry.html"]
 
 [publishing.wechat-article]
-wechat = "https://mp.weixin.qq.com/s/"
 redig = "https://redig.ai/articles/"

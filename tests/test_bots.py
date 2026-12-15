@@ -43,10 +43,12 @@ class BotTests(unittest.TestCase):
                     self.assertEqual(args[args.index("--sandbox") + 1], "disabled")
                     self.assertEqual(args[args.index("--reasoning-effort") + 1], "high")
                     self.assertEqual(Path(args[-1]).read_text(), "literal $(test)")
-                if key == "coder":
+                if key in ("architect", "coder"):
+                    self.assertEqual(bot.provider, "codex")
                     self.assertEqual(stdin, b"literal $(test)")
                     self.assertEqual(args[args.index("--model") + 1], "gpt-6.3-astra")
-                    self.assertEqual(args[args.index("-c") + 1], 'model_reasoning_effort="high"')
+                    effort = "max" if key == "architect" else "high"
+                    self.assertEqual(args[args.index("-c") + 1], f'model_reasoning_effort="{effort}"')
                     self.assertIn("--dangerously-bypass-approvals-and-sandbox", args)
                     self.assertNotIn("--sandbox", args)
                     self.assertIn("plugins", args)
@@ -97,6 +99,21 @@ class BotTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             load(self.config)
 
+    def test_architect_icon_is_packaged_and_affects_plugin_version(self):
+        root = self.root / "market"
+        folder = root / "plugins/architect"
+        original = (DEFAULTS.parent / "icons/architect.svg").read_text()
+        version = cli.generate(root, self.config, "architect", self.bots["architect"])
+        interface = json.loads((folder / ".codex-plugin/plugin.json").read_text())["interface"]
+        for field in ("composerIcon", "logo"):
+            self.assertEqual((folder / interface[field]).read_text(), original)
+
+        icons = self.root / "icons"
+        icons.mkdir()
+        (icons / "architect.svg").write_text(original + "\n")
+        with patch.object(cli, "__file__", str(self.root / "cli.py")):
+            self.assertNotEqual(cli.generate(root, self.config, "architect", self.bots["architect"]), version)
+
     def test_sync_install_retry_rename_remove(self):
         installed = {}
         markets = []
@@ -130,6 +147,8 @@ class BotTests(unittest.TestCase):
             self.assertEqual(marketplace["interface"]["displayName"], "Righty")
             servers = json.loads((root / "plugins/coder/.mcp.json").read_text())["mcpServers"]
             self.assertIn("righty.cli", servers["righty-coder"]["args"])
+            architect = json.loads((root / "plugins/architect/.mcp.json").read_text())
+            self.assertEqual(architect["mcpServers"]["righty-architect"]["args"][-2:], ["serve", "architect"])
             self.assertCountEqual(additions, [*self.bots, "studio", "wechat-article"])
             initial = len(additions)
             self.config.write_text(original.replace('name = "Coder"', 'name = "Code Inspector"') +
