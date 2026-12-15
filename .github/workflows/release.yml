@@ -1,0 +1,128 @@
+name: Righty
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: macos-15, asset: macos-aarch64}
+          - {runner: macos-15-intel, asset: macos-x86_64}
+          - {runner: ubuntu-22.04, asset: linux-x86_64}
+          - {runner: ubuntu-22.04-arm, asset: linux-aarch64}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: cargo fmt --check && cargo test --locked
+      - run: cargo build --release --locked
+      - name: Check platform and package binary
+        env:
+          ASSET: ${{ matrix.asset }}
+        run: |
+          test "$(rustc -vV | awk '/^host:/ {print $2}' | cut -d- -f1)" = "${ASSET#*-}"
+          cp target/release/righty "righty-$ASSET"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            codesign --force --sign - "righty-$ASSET"
+          fi
+          "./righty-$ASSET" version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: righty-${{ matrix.asset }}
+          path: righty-${{ matrix.asset }}
+  package:
+    if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
+    needs: build
+    # pkgbuild, productbuild and hdiutil are required for the Mac installers.
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: righty-*
+          merge-multiple: true
+          path: dist
+      - name: Sign release manifest
+        env:
+          RIGHTY_SIGNING_KEY: ${{ secrets.RIGHTY_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$RIGHTY_SIGNING_KEY"
+          version=${GITHUB_REF_NAME#v}
+          test "$version" = "$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)"
+          channel=stable
+          if [[ "$version" == *-* ]]; then channel=beta; fi
+          scripts/manifest.sh "$version" "$channel"
+          test "$(wc -l <dist/manifest.txt)" -eq 5
+          cp install.sh dist/
+      - name: Build stable DMGs, Linux ZIPs and formula
+        if: "!contains(github.ref_name, '-')"
+        run: |
+          set -euo pipefail
+          version=${GITHUB_REF_NAME#v}
+          scripts/formula.sh "$version" >dist/righty.rb
+          scripts/package.sh "$version"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packaged-release
+          path: dist/
+
+  verify:
+    needs: package
+    strategy:
+      matrix:
+        runner: [macos-15, macos-15-intel, ubuntu-22.04, ubuntu-22.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: packaged-release
+          path: dist
+      - name: Check installer matches the release
+        run: cmp install.sh dist/install.sh
+      - name: Test both stable installation routes in a temporary home
+        if: "!contains(github.ref_name, '-')"
+        run: scripts/smoke.sh
+
+  release:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: packaged-release
+          path: dist
+      - name: Publish verified artifacts
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --prerelease dist/*
+            if gh release view beta >/dev/null 2>&1; then
+              gh release upload beta dist/* --clobber
+            else
+              gh release create beta --target "$GITHUB_SHA" --prerelease --title "Righty beta" dist/*
+            fi
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes dist/*
+          fi

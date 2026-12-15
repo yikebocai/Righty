@@ -1,0 +1,28 @@
+#!/bin/sh
+# The distribution supports the current user's home domain only.
+set -eu
+if [ "$(id -u)" = 0 ] || [ -z "${HOME:-}" ] || [ ! -d "$HOME" ]; then
+  echo "Run Install Righty.pkg as the current user." >&2
+  exit 1
+fi
+scripts=$(CDPATH= cd "$(dirname "$0")" && pwd)
+# Finder does not load interactive shell startup files. Keep a stable PATH in
+# the generated Codex plugins, without any Installer staging directories.
+PATH="$HOME/.local/bin:$HOME/.volta/bin:$HOME/.npm-global/bin:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+for dir in "$HOME"/.nvm/versions/node/*/bin; do
+  if [ -x "$dir/codex" ]; then PATH="$PATH:$dir"; fi
+done
+export PATH
+cd "$HOME"
+# Keep the last diagnostic available even if Installer only shows Code 112.
+# Avoid writing through an existing log symlink.
+umask 077
+logs="$HOME/Library/Logs/Righty"
+if mkdir -p "$logs" && report=$(mktemp "$logs/install.XXXXXXXX"); then
+  status=0
+  /bin/sh "$scripts/install.sh" >"$report" 2>&1 || status=$?
+  cat "$report" || true
+  mv -f "$report" "$logs/install.log" || true
+  exit "$status"
+fi
+exec /bin/sh "$scripts/install.sh"

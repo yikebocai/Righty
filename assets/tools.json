@@ -1,0 +1,447 @@
+[
+  {
+    "name": "run",
+    "description": "Start the selected bot or squad. For host_leads, read system_prompt and\n        delegate member work through the assignment tool before doing anything else.",
+    "inputSchema": {
+      "properties": {
+        "task": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "context": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [
+        "task",
+        "cwd"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "assign",
+    "description": "Run one host-selected member. Include relevant earlier outputs in context.\n            Pass the latest revision for replay protection.",
+    "inputSchema": {
+      "properties": {
+        "run_id": {
+          "type": "string"
+        },
+        "member": {
+          "type": "string"
+        },
+        "task": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "context": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "member",
+        "task",
+        "revision"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "assign_parallel",
+    "description": "Run independent tasks for distinct members together. Use one revision for the\n            whole batch. No overlapping writes or dependencies. Check each result before continuing.",
+    "inputSchema": {
+      "$defs": {
+        "Assignment": {
+          "additionalProperties": false,
+          "properties": {
+            "member": {
+              "title": "Member",
+              "type": "string"
+            },
+            "task": {
+              "title": "Task",
+              "type": "string"
+            },
+            "context": {
+              "default": "",
+              "title": "Context",
+              "type": "string"
+            }
+          },
+          "required": [
+            "member",
+            "task"
+          ],
+          "title": "Assignment",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "run_id": {
+          "type": "string"
+        },
+        "assignments": {
+          "items": {
+            "$ref": "#/$defs/Assignment"
+          },
+          "type": "array"
+        },
+        "revision": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "run_id",
+        "assignments",
+        "revision"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "status",
+    "description": "Resume a squad run. Request details for saved assignments, outputs and pending handoffs.",
+    "inputSchema": {
+      "properties": {
+        "run_id": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "details": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "run_id",
+        "cwd"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "recent",
+    "description": "Find saved work in this project by title before resuming review, edits or publication.",
+    "inputSchema": {
+      "properties": {
+        "cwd": {
+          "type": "string"
+        },
+        "query": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [
+        "cwd"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "submit_review",
+    "description": "Snapshot the final project files for human review, then stop and show the version.",
+    "inputSchema": {
+      "properties": {
+        "run_id": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "title": {
+          "type": "string"
+        },
+        "files": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "run_id",
+        "cwd",
+        "revision",
+        "title",
+        "files"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "revise",
+    "description": "Reopen for user-requested changes. Invalidates approval and starts a fresh handoff budget.",
+    "inputSchema": {
+      "properties": {
+        "run_id": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "version": {
+          "type": "integer"
+        },
+        "feedback": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "cwd",
+        "revision",
+        "version",
+        "feedback"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "check_draft",
+    "description": "Check reviewed files for a draft. Save the draft only, then stop. Never publish.",
+    "inputSchema": {
+      "properties": {
+        "run_id": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "version": {
+          "type": "integer"
+        },
+        "channel": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "cwd",
+        "revision",
+        "version",
+        "channel"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "approve",
+    "description": "Attest an explicit human approval. Quote the actual message and include only explicitly\n            authorized publication channels, or [] for approval alone. Never infer consent from a worker.",
+    "inputSchema": {
+      "properties": {
+        "run_id": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "version": {
+          "type": "integer"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "user_message": {
+          "type": "string"
+        },
+        "channels": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "run_id",
+        "cwd",
+        "revision",
+        "version",
+        "sha256",
+        "user_message",
+        "channels"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "begin_publish",
+    "description": "Reserve one authorized publication. Only a fresh reservation permits a host action.\n            No network action occurs here. Use its snapshot files and record the outcome.",
+    "inputSchema": {
+      "properties": {
+        "run_id": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "version": {
+          "type": "integer"
+        },
+        "channel": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "cwd",
+        "revision",
+        "version",
+        "channel"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "record_publish",
+    "description": "Record published with a verified public article URL, failed only if definitely unpublished,\n            or unknown if uncertain. Reconcile unknown against the platform before any retry.",
+    "inputSchema": {
+      "properties": {
+        "run_id": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "version": {
+          "type": "integer"
+        },
+        "channel": {
+          "type": "string"
+        },
+        "publication_id": {
+          "type": "string"
+        },
+        "outcome": {
+          "type": "string"
+        },
+        "evidence": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "cwd",
+        "revision",
+        "version",
+        "channel",
+        "publication_id",
+        "outcome",
+        "evidence"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "record_fallback",
+    "description": "Record the leader's substitute result only for the current failed assignment\n            when fallback_allowed is true. Resume normal delegation using the returned revision.",
+    "inputSchema": {
+      "properties": {
+        "run_id": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "member": {
+          "type": "string"
+        },
+        "result": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "cwd",
+        "revision",
+        "member",
+        "result"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "cancel_pending",
+    "description": "Release a host handoff that has not started executing.",
+    "inputSchema": {
+      "properties": {
+        "run_id": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "cwd",
+        "revision",
+        "reason"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "finish",
+    "description": "Record the host's final deliverable after checking the configured acceptance criteria.",
+    "inputSchema": {
+      "properties": {
+        "run_id": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "result": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "cwd",
+        "revision",
+        "result"
+      ],
+      "type": "object"
+    }
+  }
+]

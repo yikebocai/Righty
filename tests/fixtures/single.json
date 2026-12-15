@@ -1,0 +1,46 @@
+{
+  "run_id": "0e8afbd9-236a-4e57-ab97-9e57697dc8dd",
+  "project": "__PROJECT__",
+  "squad": "desk",
+  "config": "__CFG__",
+  "members": [
+    "a",
+    "b",
+    "c"
+  ],
+  "status": "awaiting_host",
+  "task": "goal",
+  "context": "",
+  "attempts": [
+    {
+      "bot": "a",
+      "task": "do",
+      "context": "",
+      "started_at": "2026-12-15T10:36:17.627361+00:00",
+      "status": "awaiting_host",
+      "handoff": {
+        "status": "requires_host_execution",
+        "cwd": "__PROJECT__",
+        "argv": [
+          "/removed/.venv/bin/python",
+          "-I",
+          "-m",
+          "righty.cli",
+          "--config",
+          "__CFG__",
+          "run-write",
+          "a"
+        ],
+        "stdin": {
+          "task": "do",
+          "context": "{\"original_task\": \"goal\", \"original_context\": \"\", \"handoff\": \"\"}",
+          "assignment": {
+            "squad": "desk",
+            "run_id": "0e8afbd9-236a-4e57-ab97-9e57697dc8dd",
+            "revision": 1
+          }
+        }
+      }
+    }
+  ]
+}

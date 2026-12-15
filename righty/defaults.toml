@@ -1,3 +1,8 @@
+[righty]
+auto_update = true
+update_interval = "24h"
+channel = "stable"
+
 [bots.creator]
 name = "Creator"
 provider = "agy"

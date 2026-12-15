@@ -17,14 +17,33 @@
 
 ## 安装
 
-适用于 macOS 和 Linux 本地项目。需要 Python 3.11+、[uv](https://docs.astral.sh/uv/)、支持 `codex plugin` 的 Codex CLI，以及所选角色使用的已登录 CLI。可用 `agy models`、`grok models` 核对自己账号下的模型 ID。
+Righty 是一个独立的 Rust 可执行文件，支持 macOS 和 Linux 的 ARM64、x86_64。请先安装支持 `codex plugin` 的 Codex CLI 并登录。用到 Antigravity 或 Grok 时再安装并登录 `agy` 或 `grok`。安装成品无需 Python、uv 或 Rust 工具链。
+
+### macOS 图形安装
+
+1. 从 [GitHub Releases](https://github.com/yikebocai/Righty/releases/latest) 下载与你的 Mac 匹配的稳定版安装包。Apple 芯片选 `Righty-<版本>-macos-aarch64.dmg`，Intel 芯片选 `Righty-<版本>-macos-x86_64.dmg`。
+2. 双击 DMG，打开里面的 **Install Righty.pkg**，按提示为当前用户安装。
+3. 安装完成后弹出磁盘映像，重新启动 Codex。
+
+DMG 内含完整安装文件。当前 PKG 未使用 Apple Developer ID 签名，也未经过 Apple 公证。如果 macOS 阻止安装，请使用下方的命令行方式。
+
+### macOS 和 Linux 命令行一键安装
+
+稳定版发布后，在终端运行以下命令。需要 curl 和 OpenSSL。
 
 ```sh
-git clone https://github.com/yikebocai/righty.git
-cd righty
-uv sync --locked
-uv run --locked righty sync
+curl -fsSL https://github.com/yikebocai/Righty/releases/latest/download/install.sh | sh
 ```
+
+Linux 离线安装可下载对应架构的 ZIP，解压后在该目录运行 `sh install.sh`。从源码安装时，在项目根目录用稳定版 Rust 运行 `cargo build --release --locked && ./target/release/righty install`。
+
+### 验证安装
+
+PKG 和一键安装脚本都会校验 Righty 发布清单的签名与二进制文件的 SHA-256，安装到 `~/.local/bin/righty` 并自动注册 Codex 插件。两种方式共用自动更新机制。重新安装或从旧版迁移会保留已有配置、指令和任务记录。
+
+运行 `~/.local/bin/righty doctor` 检查各 CLI 与插件。若终端找不到 `righty`，可执行 `export PATH="$HOME/.local/bin:$PATH"`。如果 Codex CLI 安装在自定义目录，请在能够运行 `codex` 的终端中使用一键安装命令。
+
+如果 Mac 安装器提示脚本运行失败，可在 `~/Library/Logs/Righty/install.log` 查看实际调用的 Codex CLI 路径、版本和错误信息。图形安装器与终端可能会使用不同的 CLI。Righty 0.2.1 已兼容旧版 CLI 的纯文本列表。如果安装 0.2.0 时出现 `unexpected argument '--json'`，直接运行新版安装包即可，无需删除已有配置。
 
 在 Codex 桌面打开一个本地项目会话，输入 `@Coder` 并从候选中选中插件，再输入「审查当前 diff，重点看重试会不会重复发布」。已打开的 App 如尚未刷新插件列表，可重新启动。可用以下命令检查已安装的角色。
 
@@ -33,6 +52,31 @@ codex plugin list --marketplace righty
 ```
 
 参见[配置示例](#配置示例)，查看一份完整的 `bots.toml` 和五个指令文件的写法。
+
+## 更新及卸载
+
+使用默认配置时，插件启动或处理请求时会检查是否到期，默认每 24 小时在后台检查一次稳定版。无需常驻进程。下载和验签失败不会影响当前版本。升级会等待正在执行的任务结束，原子替换文件并重新同步插件。新版本自检或同步失败时会尝试恢复旧版。已打开的 Codex 会话可重新连接插件或重启应用以加载新版本。
+
+在 `~/.config/righty/bots.toml` 中编辑可选的 `[righty]` 表。设为 `auto_update = false` 可关闭自动更新。间隔支持正整数加 `m`、`h` 或 `d`。可将渠道改为 `beta` 来跟踪预发布版。
+
+```toml
+[righty]
+auto_update = true
+update_interval = "24h"
+channel = "stable"
+```
+
+```sh
+righty version
+righty list
+righty doctor
+righty update --check
+righty update
+righty rollback
+righty uninstall
+```
+
+`righty rollback` 回到上个二进制版本，并跳过刚撤回版本的自动更新。手动执行 `righty update` 可以重新安装。更新日志位于 `~/.local/share/righty/updates/update.log`。通过 Homebrew 安装时由 Homebrew 负责升级。使用自定义配置时，更新和回滚命令也应带上 `--config`。卸载后保留配置、指令和运行历史。参见[发布说明](RELEASING.md)。
 
 ## 配置角色
 
@@ -56,7 +100,7 @@ idle_timeout = 600
 
 Architect 和 Coder 默认使用 `model = "gpt-6.3-astra"`。Architect 使用 `effort = "max"`，Coder 使用 `effort = "high"`。模型是否可用取决于 CLI 版本和账号。如果本机安装了多个版本，可在该角色的配置表中用 `executable` 指定 CLI 可执行文件的绝对路径。省略时，Righty 按 `PATH` 查找对应的 CLI。
 
-修改 CLI、模型、指令、推理强度或超时后，下次调用即会读取。新增、改名或删除角色后，在仓库目录重新运行 `uv run --locked righty sync`。也可以用 `righty --config /absolute/path/bots.toml sync` 选择配置文件。同步生成的 marketplace 默认位于 `~/.local/share/righty`，插件使用安装时的 Python 环境。移动仓库或重建环境后请再同步一次。
+修改 CLI、模型、指令、推理强度或超时后，下次调用即会读取。新增、改名或删除角色后，在任意目录运行 `righty sync`。也可以用 `righty --config /absolute/path/bots.toml sync` 选择配置文件。同步生成的 marketplace 默认位于 `~/.local/share/righty`。
 
 省略 `sandbox` 时，当前会话的 shell 默认以跳过工具确认、关闭 CLI 沙箱的方式启动成员。成员可修改宿主进程有权访问的文件。单独点名和小队分派都使用此设置。要单独限制某个成员，可给 Codex 设置 `read-only` 或 `workspace-write`；给 Antigravity 或 Grok 设置 `read-only` 会启用对应 CLI 的计划模式和沙箱。
 
@@ -96,7 +140,7 @@ max_handoffs = 3
 
 ## 配置示例
 
-如果默认配置文件不存在，首次执行 `uv run --locked righty sync` 会创建以下目录和文件。下方示例定义了六个 Bot 和一个小队。包含 Studio 的完整配置见 [defaults.toml](righty/defaults.toml) 和 [instructions/](righty/instructions)。
+如果默认配置文件不存在，首次执行 `righty sync` 会创建以下目录和文件。下方示例定义了六个 Bot 和一个小队。包含 Studio 的完整配置见 [defaults.toml](righty/defaults.toml) 和 [instructions/](righty/instructions)。
 
 ```text
 ~/.config/righty/
@@ -114,6 +158,11 @@ max_handoffs = 3
 将下面的 TOML 与后面的五份 Markdown 文件按上图保存，即可组成一套独立配置。已有配置请修改对应的表，避免重复定义同一个 ID。`members` 中填写 `coder` 这样的 Bot ID，`name` 则是 Codex 中显示的名称，例如 `Coder`。
 
 ```toml
+[righty]
+auto_update = true
+update_interval = "24h"
+channel = "stable"
+
 [bots.researcher]
 name = "Researcher"
 provider = "agy"
@@ -245,7 +294,7 @@ Creator 撰写初稿，Reviewer 明确给出通过结论或必须修改的内容
 
 ### 让配置生效
 
-只引用可信的本地文件。修改指令文件后，下次调用自动读取，无需同步。文件缺失、内容为空或嵌套引用都会报错。新增、改名或删除 Bot 或小队后，在仓库目录运行 `uv run --locked righty sync`。
+只引用可信的本地文件。修改指令文件后，下次调用自动读取，无需同步。文件缺失、内容为空或嵌套引用都会报错。新增、改名或删除 Bot 或小队后，在任意目录运行 `righty sync`。
 
 同步会保留已有配置。升级时，从 [instructions/](righty/instructions) 补齐缺少的文件，按需合并对应的 TOML 配置表。使用前请核对网站目录、渠道地址和发布步骤。
 
@@ -261,7 +310,7 @@ Creator 撰写初稿，Reviewer 明确给出通过结论或必须修改的内容
 2. 在原对话提意见，或在同一项目点名小队并给出文章标题和版本。主编通过 `recent_wechat_article` 和 `status_wechat_article` 恢复原任务。每轮人工修改都有独立分派额度。排版调整由 Coder 处理，内容修改重新经过创作、审校和排版。每次 Redig 转版或返修后，Reviewer 重新对照原始 HTML 复核整篇。新版本需要重新人审。
 3. 只说“审核通过”不会授权发布。可以说“@WeChat-Article，Multica 文章 v2 审核通过，只发布到 redig.ai”。之后可追加“把同一版保存到公众号草稿箱”，无需重新创作。
 
-主编记录用户原话、版本、哈希和选定渠道。用户身份和真实意图由宿主判断。Python 校验源文件与快照、渠道及发布记录后，才为单一渠道登记一次发布操作。Codex 主编通过 Computer Use 操作微信公众号，通过网站仓库和部署流程发布网站。工具只管理本地状态，不会自行发文或推送代码。
+主编记录用户原话、版本、哈希和选定渠道。用户身份和真实意图由宿主判断。Righty 校验源文件与快照、渠道及发布记录后，才为单一渠道登记一次发布操作。Codex 主编通过 Computer Use 操作微信公众号，通过网站仓库和部署流程发布网站。工具只管理本地状态，不会自行发文或推送代码。
 
 各渠道分别记录核实过的正式 URL。仅确认未发出时才登记 `failed` 并重试。结果不明时登记 `unknown`，先核实该渠道再继续，其他已授权渠道仍可独立处理。请求丢失时先查状态，每次操作使用最新修订号。同一版本已成功的渠道禁止重复发布，新版本会提示更新原地址。请沿用同一运行 ID。
 
@@ -269,14 +318,16 @@ Creator 撰写初稿，Reviewer 明确给出通过结论或必须修改的内容
 
 ## 工作方式
 
-每个角色安装为独立的 Codex 插件，包含一条委派指令和一个绑定角色的 stdio MCP 工具。主会话将本次任务、实际工作目录和必要的前文交给工具。运行器校验目录属于 MCP 客户端声明的项目范围；客户端未声明根目录时，使用 MCP 进程的启动目录。运行器从配置读取模型，用参数数组启动 CLI，并返回本次运行的 ID、状态、模型信息和最终答复。
+每个角色安装为独立的 Codex 插件，包含一条委派指令和一个由 Rust 可执行文件提供的本地 stdio MCP 服务。主会话将本次任务、实际工作目录和必要的前文交给工具。运行器校验目录属于 MCP 客户端声明的项目范围；客户端未声明根目录时，使用 MCP 进程的启动目录。运行器从配置读取模型，用参数数组启动 CLI，并返回本次运行的 ID、状态、模型信息和最终答复。
 
 每次调用都是独立任务。需要引用前文时，主会话会提取相关内容。默认总时限为 1800 秒，连续无标准输出的时限为 600 秒，分别用 `timeout` 和 `idle_timeout` 配置，范围均为 1 至 3600 秒。已有显式 `timeout` 配置继续表示总时限。收到标准输出会重置无活动计时，stderr 单独输出不会重置。Grok 的 JSON 输出可能一直等到最终答复才出现，其无活动时限需要覆盖这段等待。CLI 失败、超时和缺少最终输出都会返回错误。调用取消时，运行器会结束本次 CLI 进程组。子 Codex 禁用插件加载以避免重复点名。
 
 ## 开发验证
 
 ```sh
-uv run --locked python -m unittest discover -s tests -v
+cargo fmt --check
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
 ```
 
 测试覆盖默认路由、模型参数、工作目录、配置更新、插件同步、CLI 错误、超时和取消。上述测试在本机运行，无需向模型发起请求。

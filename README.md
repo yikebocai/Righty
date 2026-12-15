@@ -17,14 +17,33 @@ Pick a bot with `@` in the Codex desktop app to delegate a task to a local CLI. 
 
 ## Install and try a bot
 
-Use a local project on macOS or Linux. You'll need Python 3.11 or later, [uv](https://docs.astral.sh/uv/), a Codex CLI with the `codex plugin` command, and the CLI for each bot you intend to use. Sign in to those CLIs. Run `agy models` or `grok models` to check the model IDs available to your account.
+Righty ships as one Rust executable for macOS and Linux on ARM64 and x86_64. Install and sign in to a Codex CLI with `codex plugin` support. Install and sign in to `agy` or `grok` only for bots using those providers. The binary needs no Python, uv or Rust toolchain.
+
+### macOS installer
+
+1. Download the stable disk image from [GitHub Releases](https://github.com/yikebocai/Righty/releases/latest). Choose `Righty-<version>-macos-aarch64.dmg` for Apple Silicon or `Righty-<version>-macos-x86_64.dmg` for Intel.
+2. Open the DMG, double-click **Install Righty.pkg** and follow the steps to install for your account.
+3. Eject the disk image and restart Codex.
+
+The DMG includes the complete installer. The current package lacks Apple Developer ID signing and notarization. If macOS blocks the package, use the terminal installer below.
+
+### One-command install on macOS and Linux
+
+Once a stable release is available, run this command in a terminal with curl and OpenSSL.
 
 ```sh
-git clone https://github.com/yikebocai/righty.git
-cd righty
-uv sync --locked
-uv run --locked righty sync
+curl -fsSL https://github.com/yikebocai/Righty/releases/latest/download/install.sh | sh
 ```
+
+For an offline Linux installation, download the matching ZIP, extract it and run `sh install.sh` inside the extracted folder. To install from a source checkout with stable Rust, run `cargo build --release --locked && ./target/release/righty install`.
+
+### Verify the installation
+
+The PKG and terminal installers both verify the Righty manifest signature and the executable's SHA-256 digest, install to `~/.local/bin/righty` and register the plugins with Codex. Both use the same automatic updater. Reinstallation and migration preserve your configuration, instructions and task history.
+
+Run `~/.local/bin/righty doctor` to check CLI and plugin availability. If your shell cannot find `righty`, run `export PATH="$HOME/.local/bin:$PATH"`. If you keep the Codex CLI in a custom directory, use the one-command installer from a shell where `codex` works.
+
+If the Mac installer reports a script failure, check `~/Library/Logs/Righty/install.log` for the Codex executable, version and error. Finder can use a different CLI than your terminal. Righty 0.2.1 also handles older text-only plugin lists. If 0.2.0 failed with `unexpected argument '--json'`, run the updated installer again. You can keep your existing configuration.
 
 Open a local project in the Codex desktop app. Type `@Coder`, select the plugin from the menu, and ask “Review the current diff. Could a retry publish the same item twice?” If the menu hasn't refreshed, restart the app. Use this command to check which plugins are installed.
 
@@ -33,6 +52,31 @@ codex plugin list --marketplace righty
 ```
 
 See the [configuration example](#configuration-example) for a complete `bots.toml` and five instruction files.
+
+## Updates and removal
+
+With the default configuration, plugin startup and tool calls trigger a background check when due, once every 24 hours by default. No daemon is required. Download or verification failures leave the current version in place. Updates wait for active work to finish, replace the binary atomically and sync plugins. Righty attempts to restore the previous release if self-testing or sync fails. Reconnect plugins or restart Codex to reload already open sessions.
+
+Edit the optional `[righty]` table in `~/.config/righty/bots.toml`. Set `auto_update = false` to disable automatic updates. Intervals accept positive integers with `m`, `h` or `d`. Use `channel = "beta"` to follow prereleases.
+
+```toml
+[righty]
+auto_update = true
+update_interval = "24h"
+channel = "stable"
+```
+
+```sh
+righty version
+righty list
+righty doctor
+righty update --check
+righty update
+righty rollback
+righty uninstall
+```
+
+Rollback restores the previous binary and skips the reverted release in automatic checks. A manual update can reinstall it. Background checks log to `~/.local/share/righty/updates/update.log`. Homebrew manages upgrades for Homebrew installations. For a custom configuration pass the same `--config` path to update and rollback. Uninstall retains settings, instructions and history. See the [release guide](RELEASING.md).
 
 ## Configure a bot
 
@@ -54,7 +98,7 @@ Use `provider` to select `agy`, `grok` or `codex`. All three accept optional `mo
 
 Architect and Coder both use `model = "gpt-6.3-astra"` by default. Architect uses `effort = "max"` and Coder uses `effort = "high"`. Model availability depends on your CLI version and account. If you have multiple installations, set `executable` to the absolute path of the CLI binary in that bot's table. Otherwise Righty looks up the provider on `PATH`.
 
-Changes to the provider, model, effort, instructions or timeout take effect on the next call. After adding, renaming or removing a bot, run `uv run --locked righty sync` from the repository. To use a different configuration file, run `uv run --locked righty --config /absolute/path/bots.toml sync`. The generated marketplace lives in `~/.local/share/righty` by default. Sync again after moving the checkout or rebuilding its Python environment.
+Changes to the provider, model, effort, instructions or timeout take effect on the next call. After adding, renaming or removing a bot, run `righty sync` from any directory. To use a different configuration file, run `righty --config /absolute/path/bots.toml sync`. The generated marketplace lives in `~/.local/share/righty` by default.
 
 By default, the host shell launches each worker with tool confirmations skipped and no CLI sandbox. Workers can modify files accessible to the host process. This applies to direct mentions and squad assignments. Omit `sandbox` to use this default. Explicit sandbox settings still apply to individual bots. Codex supports `read-only` and `workspace-write`. For Antigravity and Grok, `read-only` selects their sandboxed plan mode.
 
@@ -94,7 +138,7 @@ The entire batch must fit the remaining budget (three successful assignments by 
 
 ## Configuration example
 
-The first `uv run --locked righty sync` creates this layout when the default configuration is missing. The example defines six bots and one squad. For the full defaults, including Studio, see [defaults.toml](righty/defaults.toml) and [instructions/](righty/instructions).
+The first `righty sync` creates this layout when the default configuration is missing. The example defines six bots and one squad. For the full defaults, including Studio, see [defaults.toml](righty/defaults.toml) and [instructions/](righty/instructions).
 
 ```text
 ~/.config/righty/
@@ -112,6 +156,11 @@ The first `uv run --locked righty sync` creates this layout when the default con
 Save this TOML together with the five Markdown files below for a standalone configuration. In an existing file, edit the matching tables to avoid duplicate IDs. Each `members` entry refers to a bot ID such as `coder`. The display name `Coder` is what you see in Codex.
 
 ```toml
+[righty]
+auto_update = true
+update_interval = "24h"
+channel = "stable"
+
 [bots.researcher]
 name = "Researcher"
 provider = "agy"
@@ -246,7 +295,7 @@ Copy the body from the summary onward. Exclude the title and toolbar.
 
 ### Apply changes
 
-Edit trusted instruction files locally. Changes take effect on the next call without syncing. Missing files, empty files and nested includes cause a configuration error. After adding, renaming or removing a bot or squad, run `uv run --locked righty sync` from the repository.
+Edit trusted instruction files locally. Changes take effect on the next call without syncing. Missing files, empty files and nested includes cause a configuration error. After adding, renaming or removing a bot or squad, run `righty sync` from any directory.
 
 Sync preserves existing configurations. To upgrade, copy any missing files from [instructions/](righty/instructions) beside your TOML and merge the relevant tables. Check the website path, channel URLs and publication steps before using them.
 
@@ -262,7 +311,7 @@ For a WeChat draft plus an authorized redig.ai release, only `redig` receives pu
 2. Give feedback in the same conversation, or mention the squad with the article title and version in the same project. Codex uses `recent_wechat_article` and `status_wechat_article` to resume. Each revision reopens the handoff budget. Layout changes go to Coder. Content changes go through writing, review and formatting. Reviewer checks the full Redig page after each conversion or layout fix. A new version needs new approval.
 3. Human approval alone authorizes no channels. Example request: “@WeChat-Article I approve v2 of the Multica article. Publish it to redig.ai only.” A later request can save the same version as a WeChat draft.
 
-The host records the human message, version, digest and selected channels. Python trusts the host to identify an authentic user instruction. It checks the files and channel before issuing an exclusive reservation. Codex performs the external steps using Computer Use for WeChat or the site's repository and deployment workflow. The tools themselves store state locally and do not send posts or push commits.
+The host records the human message, version, digest and selected channels. Righty trusts the host to identify an authentic user instruction. It checks the files and channel before issuing an exclusive reservation. Codex performs the external steps using Computer Use for WeChat or the site's repository and deployment workflow. The tools themselves store state locally and do not send posts or push commits.
 
 Record verified public URLs individually. `failed` permits a retry only after confirming nothing went live. `unknown` locks that channel until reconciliation. After a lost response, inspect status before continuing. Use the latest revision for each change. Repeating a successful channel in the same version is blocked. A newer version points to the existing publication for an update. Retain the same run ID for these protections.
 
@@ -270,14 +319,16 @@ Runs and version files are under `~/.local/state/righty/runs` or the correspondi
 
 ## How it works
 
-Each bot gets a Codex plugin backed by a local Python MCP server. Codex passes the task, working directory and relevant conversation context to the plugin. The runner checks the directory against the project's MCP roots, using its startup directory when the client doesn't advertise roots. It reads the bot configuration, launches the CLI and returns the run ID, status, model information and final answer.
+Each bot gets a Codex plugin backed by a local Rust MCP server. Codex passes the task, working directory and relevant conversation context to the plugin. The runner checks the directory against the project's MCP roots, using its startup directory when the client doesn't advertise roots. It reads the bot configuration, launches the CLI and returns the run ID, status, model information and final answer.
 
 Each call starts a fresh task. The default total timeout is 1800 seconds and the default stdout inactivity timeout is 600 seconds. Set `timeout` and `idle_timeout` per bot, each from 1 to 3600 seconds. Existing explicit `timeout` values retain their total-limit meaning. Active output resets the inactivity timer. stderr alone does not reset it. Grok JSON output may stay silent until the final reply, so its inactivity budget must cover that wait. The runner reports CLI errors, timeouts and missing answers. Cancellation stops the CLI process group. Child Codex processes run with plugin loading disabled to prevent recursive delegation.
 
 ## Run the tests
 
 ```sh
-uv run --locked python -m unittest discover -s tests -v
+cargo fmt --check
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
 ```
 
 The suite runs locally with test doubles and covers routing, model arguments, project roots, configuration changes, plugin sync, squads, CLI failures, timeouts and cancellation.

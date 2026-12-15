@@ -1,0 +1,51 @@
+{
+  "run_id": "9170a60d-f14b-4eb0-974b-0a2a9370c708",
+  "project": "__PROJECT__",
+  "squad": "desk",
+  "config": "__CFG__",
+  "members": [
+    "a",
+    "b",
+    "c"
+  ],
+  "status": "awaiting_host",
+  "task": "goal",
+  "context": "",
+  "attempts": [
+    {
+      "bot": "a",
+      "task": "do",
+      "context": "",
+      "started_at": "2026-12-15T10:36:17.628437+00:00",
+      "batch_size": 2,
+      "status": "awaiting_host"
+    },
+    {
+      "bot": "b",
+      "task": "do",
+      "context": "",
+      "started_at": "2026-12-15T10:36:17.628440+00:00",
+      "batch_size": 2,
+      "status": "awaiting_host",
+      "handoff": {
+        "status": "requires_host_execution",
+        "cwd": "__PROJECT__",
+        "argv": [
+          "/removed/.venv/bin/python",
+          "-I",
+          "-m",
+          "righty.cli",
+          "--config",
+          "__CFG__",
+          "run-parallel",
+          "desk"
+        ],
+        "stdin": {
+          "squad": "desk",
+          "run_id": "9170a60d-f14b-4eb0-974b-0a2a9370c708",
+          "revision": 2
+        }
+      }
+    }
+  ]
+}
