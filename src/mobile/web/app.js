@@ -80,6 +80,12 @@
   const rules = markdown.renderer.rules;
   rules.link_open = (tokens, index, _options, env) => {
     const href = tokens[index].attrGet("href") || "";
+    const bot = env.item?.type === "userMessage" && href.match(/^plugin:\/\/([^@/\s)]+)@righty\/?$/);
+    if (bot && tokens[index + 1]?.content?.startsWith("@")) {
+      env.item.inlineBots.add(bot[1]);
+      env.links.push("span");
+      return '<span class="bot-token">';
+    }
     const url = safeLink(href);
     if (url && !env.item?.preview && /^http:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):\d+\//i.test(url)) {
       env.links.push("button");
@@ -276,7 +282,7 @@
     $("outbox").replaceChildren();
     state.pending.clear();
     state.unconfirmed.clear();
-    firstMessage("");
+    firstMessage();
     state.currentThreadId = null;
     state.snapshot = null;
     releaseFiles(state.files);
@@ -298,6 +304,7 @@
     state.bots = [];
     $("thread-filter").value = "";
     $("composer-input").value = "";
+    paintComposerBots([]);
     state.botSpans = [];
     state.composerText = "";
     state.mentionTarget = null;
@@ -637,14 +644,15 @@
   }
 
   // Thread View
-  function firstMessage(text) {
+  function firstMessage(job) {
+    const text = job?.preview || "";
     const preview = $("first-message");
     preview.classList.toggle("msg-row", !!text);
-    preview.firstElementChild.textContent = text;
+    paintBots(preview.firstElementChild, text, job?.botSpans);
     preview.classList.toggle("hidden", !text);
   }
 
-  async function openThread(threadId, target = null, sent = "", fromCreation = false) {
+  async function openThread(threadId, target = null, sent = null, fromCreation = false) {
     // Creation already moved its draft to the confirmed thread ID.
     if (!fromCreation) saveDraft();
     closeSheets();
@@ -735,7 +743,7 @@
       snap.desktop = previous.desktop;
     }
     state.snapshot = snap;
-    firstMessage(snap.target ? state.pending.get(snap.thread.id)?.preview || "" : "");
+    firstMessage(snap.target && state.pending.get(snap.thread.id));
     state.bots = snap.bots || [];
     $("thread-loading").classList.add("hidden");
     if (previous?.invalidCursor || previous?.older !== snap.older) $("retry-older").classList.add("hidden");
@@ -1434,7 +1442,8 @@
     }
     if (item.type === "userMessage") {
       const replies = questionReplies(item.text);
-      let message = userText(item);
+      media.inlineBots = new Set();
+      let message = item.text || "";
       const files = item.files || [];
       for (const file of [...files].reverse()) {
         message = message.split("\n").filter(line =>
@@ -1450,6 +1459,7 @@
         '</div><div class="answer">' + escapeHtml(r.answer) + '</div></div>').join("") :
         renderMarkdown(pictures ? message.replace(/\[(?:本地)?图片\]/g, "").trim() : message.trimEnd(), media);
       const mentionTags = (item.mentions || [])
+        .filter(m => !media.inlineBots.has(m.botId))
         .map(
           (m) =>
             `<span class="stage-tag stage-mentioned">${escapeHtml(m.label || `${ui("已发出引用")} @${m.name}`)}</span>`
@@ -1800,8 +1810,10 @@
       const row = document.createElement("div");
       row.className = "queue-card";
       row.innerHTML = '<div class="queue-card-text"></div><div class="queue-actions"></div>';
-      row.firstChild.textContent = questionReplies(item.text)?.map(r => r.answer).join(" · ") ||
-        userText(item) || ui("图片消息");
+      const answer = questionReplies(item.text)?.map(r => r.answer).join(" · ");
+      const text = userText(item);
+      if (answer || !text) row.firstChild.textContent = answer || ui("图片消息");
+      else paintBots(row.firstChild, text, item.editMentions);
       function action(label, kind, handler) {
         const btn = document.createElement("button");
         btn.className = kind + "-btn";
@@ -1843,11 +1855,13 @@
       `<p class="sheet-tip">${ui("保存后保留原排队位置和附件。")}</p>` +
       `<button type="button" class="btn btn-block" id="queue-save">${ui("保存")}</button>`;
     const input = $("queue-edit"), save = $("queue-save");
+    const paintQueueBots = botEditor(input);
     const initialSpans = cloneBotSpans(item.editMentions);
     let editSpans = initialSpans;
     let prevText = item.editText;
     input.value = item.editText;
     const syncSave = () => {
+      paintQueueBots(editSpans);
       save.disabled = !input.value.trim() || (input.value === item.editText && botSpansEqual(editSpans, initialSpans));
     };
     const triggerQueueBot = (event) => {
@@ -2535,7 +2549,7 @@
     const unresolved = unresolvedCreation();
     if (unresolved) {
       unresolved.phase = "waiting";
-      firstMessage(unresolved.preview);
+      firstMessage(unresolved);
       renderOutbox();
       return deliverNext(state.currentThreadId);
     }
@@ -2559,6 +2573,7 @@
     const ta = $("composer-input");
     ta.style.height = "auto";
     ta.style.height = Math.min(ta.scrollHeight, 120) + "px";
+    paintComposerBots(state.botSpans);
   }
 
   function getDraftClientId() {
@@ -2699,7 +2714,7 @@
       row.className = "msg-row user";
       const bubble = document.createElement("div");
       bubble.className = "msg-bubble";
-      bubble.textContent = job.preview;
+      paintBots(bubble, job.preview, job.botSpans);
       const label = document.createElement("div");
       label.className = "delivery-state";
       if (["failed", "unknown", "paused", "saved"].includes(job.phase)) {
@@ -2753,7 +2768,7 @@
     state.outbox.get(tid).push(job);
     drafts.delete(tid);
     useDraft();
-    if (creating) firstMessage(preview);
+    if (creating) firstMessage(job);
     renderOutbox();
     requestAnimationFrame(() => { if (tid === state.currentThreadId) scrollToBottom(); });
     void deliverNext(tid);
@@ -2763,7 +2778,7 @@
     if (state.pending.has(tid)) return;
     const job = state.outbox.get(tid)?.find(j => j.phase === "waiting");
     if (!job) return;
-    const { messageId: clientUserMessageId, text, files, botSpans = [], target, settings, preview } = job;
+    const { messageId: clientUserMessageId, text, files, botSpans = [], target, settings } = job;
     const payload = botInput(text, botSpans);
     const checking = target && state.unconfirmed.has(clientUserMessageId);
     const device = state.device;
@@ -2820,7 +2835,7 @@
         state.threads.unshift({ id: threadId, title: text.slice(0, 64), mode: "live", updatedAt: Date.now(),
           project: { id: target.group, name: target.name, order: target.order } });
         try { history.replaceState({ threadId }, ""); } catch (_) { /* Keep the confirmed thread. */ }
-        openThread(threadId, null, job.first ? "" : preview, true);
+        openThread(threadId, null, job.first ? null : job, true);
         void deliverNext(threadId);
         return;
       }
@@ -2888,7 +2903,7 @@
         if (next.phase === "waiting") next.phase = "paused";
       }
       if (target) {
-        if (active()) firstMessage("");
+        if (active()) firstMessage();
         if (active() && !hasDraft()) {
           discardJob(tid, job);
           useDraft(job);
@@ -3000,6 +3015,51 @@
     } catch (err) {
       if (err.status !== 401) showToast(err.message || ui("刷新失败"));
     }
+  }
+
+  function paintBots(container, text, spans = []) {
+    if (!spans?.length) {
+      container.textContent = text;
+      return;
+    }
+    const fragment = document.createDocumentFragment();
+    let cursor = 0;
+    for (const {start, token} of spans) {
+      if (start < cursor || !text.startsWith(token, start)) continue;
+      const bot = document.createElement("span");
+      bot.className = "bot-token";
+      bot.textContent = token;
+      fragment.append(text.slice(cursor, start), bot);
+      cursor = start + token.length;
+    }
+    fragment.append(text.slice(cursor));
+    container.replaceChildren(fragment);
+  }
+
+  // Only paint backgrounds behind the native textarea. The IME, caret,
+  // selection and clipboard all work with the original plain text.
+  function botEditor(input) {
+    const wrapper = document.createElement("div");
+    wrapper.className = "bot-editor";
+    const layer = document.createElement("div");
+    layer.className = "bot-layer";
+    layer.setAttribute("aria-hidden", "true");
+    input.before(wrapper);
+    wrapper.append(layer, input);
+    function syncScroll() {
+      layer.scrollTop = input.scrollTop;
+      layer.scrollLeft = input.scrollLeft;
+    }
+    input.addEventListener("scroll", syncScroll);
+    return spans => {
+      if (!spans.length) {
+        layer.replaceChildren();
+        return;
+      }
+      const text = input.value;
+      paintBots(layer, text.endsWith("\n") ? text + "\n" : text, spans);
+      syncScroll();
+    };
   }
 
   // Store only explicit picks. Textarea selections and slice both use UTF-16 offsets.
@@ -3583,6 +3643,7 @@
     }
   }
 
+  const paintComposerBots = botEditor($("composer-input"));
   bindEvents();
   if (android) setupAndroid();
   consumeHashPairCode();

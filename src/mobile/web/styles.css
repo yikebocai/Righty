@@ -11,6 +11,9 @@
   --accent: #19191b;
   --accent-hover: #353537;
   --accent-soft: #e3f0ec;
+  --bot-fill: #d1f5e8;
+  --bot-ink: #006549;
+  --bot-edge: #91dac1;
   --accent-text: #ffffff;
   --live: #15803d;
   --live-bg: #e6f5eb;
@@ -42,6 +45,9 @@
     --accent: #fafafa;
     --accent-hover: #e0e0e0;
     --accent-soft: #1a332d;
+    --bot-fill: #13473c;
+    --bot-ink: #8af0ce;
+    --bot-edge: #287d68;
     --accent-text: #0c1412;
     --live: #4ade80;
     --live-bg: #142c1e;
@@ -817,7 +823,7 @@ html, body {
 .queue-actions .withdraw-btn { margin-right: auto; color: var(--text-secondary); }
 .queue-actions .steer-btn { background: var(--text); color: var(--bg); min-width: 68px; }
 .queue-actions button:disabled { opacity: .45; }
-#queue-edit {
+#queue-edit, .menu-actions-list .bot-layer {
   display: block;
   box-sizing: border-box;
   width: 100%;
@@ -910,10 +916,34 @@ html, body {
   box-shadow: 0 2px 9px rgb(0 0 0 / .06), 0 6px 24px rgb(0 0 0 / .035);
 }
 .input-surface:focus-within { border-color: var(--text-tertiary); }
-#composer-input {
+#composer-input, .input-surface .bot-layer {
   width: 100%; display: block; min-height: 34px; max-height: min(120px, 25vh);
   border: 0; resize: none; padding: 3px 7px; background: transparent;
   font: inherit; font-size: 16px; line-height: 24px; outline: none; color: var(--text);
+}
+/* The backdrop and textarea must share line metrics, padding and wrapping. */
+.bot-editor { position: relative; flex: none; }
+.menu-actions-list .bot-editor { background: var(--surface-muted); border-radius: 14px; }
+.bot-editor #queue-edit, .bot-editor #composer-input, .bot-editor .bot-layer {
+  position: relative; margin: 0; background: transparent; white-space: pre-wrap;
+  overflow-wrap: break-word; scrollbar-width: none;
+}
+.bot-editor textarea::-webkit-scrollbar { display: none; }
+.bot-editor .bot-layer {
+  position: absolute; inset: 0; overflow: hidden; color: transparent;
+  pointer-events: none; user-select: none; border-color: transparent;
+}
+.bot-layer:empty { display: none; }
+.bot-token {
+  background: var(--bot-fill); color: var(--bot-ink);
+  font-weight: 550; border-radius: 6px;
+  padding: 1px 4px;
+  -webkit-box-decoration-break: clone; box-decoration-break: clone;
+}
+.bot-layer .bot-token {
+  font: inherit; padding: 1px 0; color: transparent;
+  box-shadow: 1px 0 var(--bot-fill), -1px 0 var(--bot-fill),
+              1px 0 0 1px var(--bot-edge), -1px 0 0 1px var(--bot-edge);
 }
 .composer-toolbar, #composer-actions, #model-picker {
   display: flex; align-items: center; gap: 6px;

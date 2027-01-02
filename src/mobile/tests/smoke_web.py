@@ -138,11 +138,15 @@ def inline_bot_mentions(browser):
     composer.evaluate("el => {const i = el.value.indexOf('复核'); el.setSelectionRange(i, i)}")
     pick("Reviewer", "＠")
     page.keyboard.insert_text("帮我")
+    tokens = page.locator(".composer .bot-token")
+    assert tokens.all_text_contents() == ["@Coder", "@Reviewer"]
+    assert tokens.first.evaluate("el => getComputedStyle(el).backgroundColor") != "rgba(0, 0, 0, 0)"
     text = composer.input_value()
     assert text.replace(" ", "") == "👋先@Coder帮我写，之后@Reviewer帮我复核。"
     page.click("#btn-back-threads")
     new_thread()
     assert composer.input_value() == text
+    assert tokens.all_text_contents() == ["@Coder", "@Reviewer"]
     page.evaluate("window.behavior = 'reject'")
     page.click("#send")
     page.wait_for_selector("#send:enabled")
@@ -153,6 +157,7 @@ def inline_bot_mentions(browser):
         el.setSelectionRange(i, i + 6);
     }""")
     page.keyboard.press("Backspace")
+    assert tokens.all_text_contents() == ["@Reviewer"]
     page.click("#send")
     page.wait_for_function("writes.length === 2")
     one, two = page.evaluate("writes")
@@ -180,6 +185,21 @@ def inline_bot_mentions(browser):
     composer.evaluate("el => el.setSelectionRange(5, 5)")
     pick("Coder")
     assert composer.input_value() == "first@Coder then"
+    # Plain @names stay plain. Changing a selected token revokes its highlight.
+    composer.evaluate("el => el.setSelectionRange(9, 9)")
+    page.keyboard.insert_text("x")
+    assert tokens.count() == 0
+    composer.fill("@Coder " + "中文 mixed 👋 " * 50)
+    composer.evaluate("el => el.setSelectionRange(el.value.length, el.value.length)")
+    pick("Reviewer")
+    assert tokens.all_text_contents() == ["@Reviewer"]
+    composer.evaluate("el => el.scrollTop = el.scrollHeight")
+    page.wait_for_function("""() => {
+        const input = document.querySelector("#composer-input");
+        const layer = input.previousElementSibling;
+        return input.scrollTop > 0 && layer.scrollTop === input.scrollTop &&
+            input.scrollHeight === layer.scrollHeight;
+    }""")
 
     # Queue flow: send multi-bot message, hide steer, edit text + add/remove bot in #queue-edit.
     page.click("#btn-back-threads")
@@ -229,11 +249,17 @@ def inline_bot_mentions(browser):
     page.evaluate("""() => {
         window.streams.at(-1).dispatchEvent(new MessageEvent("snapshot", {data: JSON.stringify({
             thread: {id: "old"}, mode: "live", codexConnected: true, activeTurnId: "t1",
-            turns: [{id: "t1", status: "inProgress", items: []}], approvals: [], queue: [],
+            turns: [{id: "t1", status: "inProgress", items: [{
+                type: "userMessage", id: "sent", text: "@Coder 请 [@Coder](plugin://coder@righty) 和 [@Reviewer](plugin://reviewer@righty/) 一起看",
+                mentions: [{name: "Coder", botId: "coder", isRighty: true},
+                           {name: "Reviewer", botId: "reviewer", isRighty: true}],
+            }]}], approvals: [], queue: [],
             bots: window.testBots, capabilities: {canSteer: true, canQueue: true},
         })}));
     }""")
     page.wait_for_selector("#send:enabled")
+    assert page.locator("#timeline-items .bot-token").all_text_contents() == ["@Coder", "@Reviewer"]
+    assert page.locator("#timeline-items .mention-tags").count() == 0
     composer.fill("任务：完成。")
     composer.evaluate("el => el.setSelectionRange(3, 3)")
     pick("Coder")
@@ -242,6 +268,8 @@ def inline_bot_mentions(browser):
     page.click("#send")
     page.wait_for_selector(".queue-card")
     assert page.locator(".queue-actions button").all_text_contents() == ["撤回", "编辑"]
+    assert tokens.count() == 0
+    assert page.locator(".queue-card .bot-token").all_text_contents() == ["@Coder", "@Reviewer"]
     queued_req = page.evaluate("window.enqueued.at(-1)")
     assert queued_req["botIds"] == ["coder", "reviewer"]
     assert queued_req["text"] == "任务：[@Coder](plugin://coder@righty) 然后@Reviewer 完成。".replace(
@@ -251,6 +279,8 @@ def inline_bot_mentions(browser):
     page.click(".queue-actions .edit-btn")
     q_input = page.locator("#queue-edit")
     assert q_input.input_value() == "任务：@Coder 然后@Reviewer 完成。"
+    queued_tokens = page.locator(".menu-actions-list .bot-token")
+    assert queued_tokens.all_text_contents() == ["@Coder", "@Reviewer"]
     # Remove @Reviewer and re-insert @Reviewer at the end via @ picker inside #queue-edit.
     q_input.evaluate("""el => {
         el.focus();
@@ -258,12 +288,14 @@ def inline_bot_mentions(browser):
         el.setSelectionRange(i, i + 9);
     }""")
     page.keyboard.press("Backspace")
+    assert queued_tokens.all_text_contents() == ["@Coder"]
     q_input.evaluate("el => el.setSelectionRange(el.value.length, el.value.length)")
     page.keyboard.insert_text(" ")
     page.keyboard.insert_text("@")
     page.locator('[data-bot-id="reviewer"]').tap()
     assert page.locator("#sheet-menu").is_visible()
     assert q_input.evaluate("el => el === document.activeElement")
+    assert queued_tokens.all_text_contents() == ["@Coder", "@Reviewer"]
     page.click("#queue-save")
     page.wait_for_selector("#queue-save", state="hidden")
     edited_req = page.evaluate("window.queueEdits.at(-1)")
