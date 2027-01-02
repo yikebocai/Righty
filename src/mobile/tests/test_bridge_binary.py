@@ -151,6 +151,51 @@ asyncio.run(main())
 
 @unittest.skipUnless(BRIDGE, "set RIGHTY_TEST_BRIDGE to the managed executable")
 class BinaryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_multi_bot_queue_and_edit(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as d:
+            async with serve(Path(d), BRIDGE) as (fixture, base, _, info, _), client(base) as c:
+                await pair(c, info)
+                queue = []
+                fallback = fixture.respond
+
+                def respond(method, params):
+                    if method == "plugin/installed":
+                        plugins = [{"name": name.lower(), "enabled": True, "interface": {"displayName": name}}
+                                   for name in ("Coder", "Reviewer")]
+                        return {"marketplaces": [{"name": "righty", "plugins": plugins}]}
+                    if method == "thread/queue/list":
+                        return {"data": queue}
+                    if method == "thread/queue/add":
+                        queue.append(dict(params, id="queued"))
+                        return {"queuedSubmission": queue[-1]}
+                    if method == "thread/queue/update":
+                        queue[-1]["input"] = params["input"]
+                        return {}
+                    return fallback(method, params)
+
+                fixture.respond = respond
+                coder = "[@Coder](plugin://coder@righty)"
+                reviewer = "[@Reviewer](plugin://reviewer@righty)"
+                text = f"🚀让 {coder} 写，让 {reviewer} 审，再由 {coder} 改。"
+                path = API + "/queue"
+                payload = {"text": text, "botIds": ["coder", "reviewer"], "botId": "coder"}
+                invalid = await c.post(path, json={**payload, "botIds": ["coder", "disabled"]})
+                self.assertEqual(invalid.status_code, 400)
+                self.assertFalse(queue)
+                result = (await c.post(path, json=payload)).raise_for_status().json()["queue"][0]
+                self.assertEqual(queue[0]["input"][0]["text"], text)
+                self.assertEqual([x["name"] for x in queue[0]["input"][1:]], ["Coder", "Reviewer"])
+                self.assertEqual([m["id"] for m in result["editMentions"]], ["coder", "reviewer", "coder"])
+                self.assertNotIn("plugin://", result["editText"])
+                update = {"text": f"请 {reviewer} 审核", "botIds": ["reviewer"], "revision": result["revision"]}
+                updated = (await c.post(path + "/queued/edit", json=update)).raise_for_status().json()["queue"][0]
+                self.assertEqual(updated["editText"], "请 @Reviewer 审核")
+                self.assertEqual([x["name"] for x in queue[0]["input"][1:]], ["Reviewer"])
+                clear = {"text": f"示例 {coder}", "botIds": [], "revision": updated["revision"]}
+                (await c.post(path + "/queued/edit", json=clear)).raise_for_status()
+                self.assertEqual(len(queue[0]["input"]), 1)
+                self.assertEqual(queue[0]["input"][0]["text"], clear["text"])
+
     async def test_remote_origin_and_pair_limits(self):
         with tempfile.TemporaryDirectory(dir="/tmp") as d:
             async with serve(Path(d), BRIDGE) as (_, base, _, info, _), client(base) as c:

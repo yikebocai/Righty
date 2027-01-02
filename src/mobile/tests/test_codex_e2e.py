@@ -145,30 +145,31 @@ def _setup_fixture_home(root: Path, api_port: int) -> tuple[Path, Path]:
     home.mkdir()
     project = root / "project"
     project.mkdir()
-    plugin = home / "plugins/cache/righty/tasker/1.0.0"
-    (plugin / ".codex-plugin").mkdir(parents=True)
-    (plugin / ".codex-plugin/plugin.json").write_text(
-        json.dumps(
-            {
-                "name": "tasker",
-                "description": "Tasker fixture",
-                "version": "1.0.0",
-                "skills": "./skills/",
-                "interface": {
-                    "displayName": "Tasker",
-                    "shortDescription": "Tasker lab fixture",
-                },
-            }
-        ),
-        encoding="utf-8",
-    )
-    skill = plugin / "skills/delegate-tasker"
-    skill.mkdir(parents=True)
-    (skill / "SKILL.md").write_text(
-        "---\nname: delegate-tasker\ndescription: Righty test fixture\n---\n\n"
-        "Fixture for testing plugin recognition only.\n",
-        encoding="utf-8",
-    )
+    for bot_id, display in (("tasker", "Tasker"), ("reviewer", "Reviewer")):
+        plugin = home / f"plugins/cache/righty/{bot_id}/1.0.0"
+        (plugin / ".codex-plugin").mkdir(parents=True)
+        (plugin / ".codex-plugin/plugin.json").write_text(
+            json.dumps(
+                {
+                    "name": bot_id,
+                    "description": f"{display} fixture",
+                    "version": "1.0.0",
+                    "skills": "./skills/",
+                    "interface": {
+                        "displayName": display,
+                        "shortDescription": f"{display} lab fixture",
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        skill = plugin / f"skills/delegate-{bot_id}"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text(
+            f"---\nname: delegate-{bot_id}\ndescription: Righty test fixture\n---\n\n"
+            "Fixture for testing plugin recognition only.\n",
+            encoding="utf-8",
+        )
     (home / "config.toml").write_text(
         f"""
 model_provider = "lab"
@@ -179,6 +180,8 @@ base_url = "http://127.0.0.1:{api_port}/v1"
 wire_api = "responses"
 supports_websockets = false
 [plugins."tasker@righty"]
+enabled = true
+[plugins."reviewer@righty"]
 enabled = true
 [analytics]
 enabled = false
@@ -467,6 +470,19 @@ class TestCodexE2E(unittest.IsolatedAsyncioTestCase):
                             )
                             self.assertEqual(r_stale.status_code, 409)
 
+                            # Bot mentions require a new turn for both current and legacy clients.
+                            for steer_body in (
+                                {"text": "blocked", "botIds": ["tasker", "reviewer"], "expectedTurnId": run_id},
+                                {"text": "请 [@Tasker](plugin://tasker@righty) 处理", "botId":"tasker", "expectedTurnId": run_id},
+                            ):
+                                r_bot_steer = await client.post(
+                                    f"/api/threads/{tid}/steer",
+                                    headers=hdrs,
+                                    json=steer_body,
+                                )
+                                self.assertEqual(r_bot_steer.status_code, 400, r_bot_steer.text)
+                                self.assertEqual(r_bot_steer.json()["error"], "bot_requires_new_turn_or_queue")
+
                             if not queued:
                                 # Valid steer accepted
                                 r_steer = await client.post(
@@ -610,6 +626,44 @@ class TestCodexE2E(unittest.IsolatedAsyncioTestCase):
                                     and "Capabilities from the `Tasker` plugin"
                                     in str(item.get("content"))
                                     for item in state.calls[-1]["input"]
+                                )
+                            )
+
+                            # Start a turn with multiple inline mentions and verify both plugins inject
+                            inline_multi = "请 [@Tasker](plugin://tasker@righty) 调研，再让 [@Reviewer](plugin://reviewer@righty) 审核"
+                            r_multi = await client.post(
+                                f"/api/threads/{tid}/turns",
+                                headers=hdrs,
+                                json={"text": inline_multi, "botIds": ["tasker", "reviewer"]},
+                            )
+                            self.assertEqual(r_multi.status_code, 200, r_multi.text)
+                            self.assertEqual(r_multi.json()["bots"], ["tasker", "reviewer"])
+                            multi_turn_id = r_multi.json()["turn"]["id"]
+                            for _ in range(200):
+                                if any(
+                                    e == "turn_completed"
+                                    and d.get("turn", {}).get("id") == multi_turn_id
+                                    for e, d in events
+                                ):
+                                    break
+                                await asyncio.sleep(0.05)
+                            multi_input = state.calls[-1]["input"]
+                            multi_dump = json.dumps(multi_input, ensure_ascii=False)
+                            self.assertIn(inline_multi, multi_dump)
+                            self.assertTrue(
+                                any(
+                                    item.get("role") == "developer"
+                                    and "Capabilities from the `Tasker` plugin"
+                                    in str(item.get("content"))
+                                    for item in multi_input
+                                )
+                            )
+                            self.assertTrue(
+                                any(
+                                    item.get("role") == "developer"
+                                    and "Capabilities from the `Reviewer` plugin"
+                                    in str(item.get("content"))
+                                    for item in multi_input
                                 )
                             )
 
@@ -834,7 +888,7 @@ class TestCodexE2E(unittest.IsolatedAsyncioTestCase):
                         409,
                     )
 
-                    # Enqueue two items (one with @Tasker), withdraw the second
+                    # Enqueue two items (one legacy @Tasker, one inline multi-bot), edit multi-bot, withdraw third
                     q1 = await client.post(
                         f"/api/threads/{tid}/continue",
                         headers=hdrs,
@@ -846,6 +900,47 @@ class TestCodexE2E(unittest.IsolatedAsyncioTestCase):
                     )
                     self.assertEqual(q1.status_code, 200, q1.text)
                     self.assertEqual(q1.json()["disposition"], "desktop")
+
+                    q_multi_text = "先让 [@Tasker](plugin://tasker@righty) 准备，再请 [@Reviewer](plugin://reviewer@righty) 检查"
+                    q_multi = await client.post(
+                        f"/api/threads/{tid}/queue",
+                        headers=hdrs,
+                        json={
+                            "text": q_multi_text,
+                            "botIds": ["tasker", "reviewer"],
+                            "clientUserMessageId": "cid-q-multi",
+                        },
+                    )
+                    self.assertEqual(q_multi.status_code, 200, q_multi.text)
+                    q_multi_sub = q_multi.json()["queuedSubmission"]
+                    q_multi_id = q_multi_sub["id"]
+                    self.assertEqual(q_multi_sub["editText"], "先让 @Tasker 准备，再请 @Reviewer 检查")
+                    self.assertEqual([m["id"] for m in q_multi_sub["editMentions"]], ["tasker", "reviewer"])
+                    self.assertEqual([m["botId"] for m in q_multi_sub["mentions"]], ["tasker", "reviewer"])
+
+                    r_steer_q = await client.post(
+                        f"/api/threads/{tid}/queue/{q_multi_id}/steer",
+                        headers=hdrs,
+                        json={"revision": q_multi_sub["revision"], "expectedTurnId": run_id},
+                    )
+                    self.assertEqual(r_steer_q.status_code, 400, r_steer_q.text)
+                    self.assertEqual(r_steer_q.json()["error"], "bot_requires_new_turn_or_queue")
+
+                    edited_multi_text = "请 [@Reviewer](plugin://reviewer@righty) 和 [@Tasker](plugin://tasker@righty) 复核 queue-multi-edited"
+                    q_multi_edit = await client.post(
+                        f"/api/threads/{tid}/queue/{q_multi_id}/edit",
+                        headers=hdrs,
+                        json={
+                            "text": edited_multi_text,
+                            "botIds": ["reviewer", "tasker"],
+                            "revision": q_multi_sub["revision"],
+                        },
+                    )
+                    self.assertEqual(q_multi_edit.status_code, 200, q_multi_edit.text)
+                    updated_q = next(x for x in q_multi_edit.json()["queue"] if x["id"] == q_multi_id)
+                    self.assertEqual(updated_q["editText"], "请 @Reviewer 和 @Tasker 复核 queue-multi-edited")
+                    self.assertEqual([m["id"] for m in updated_q["editMentions"]], ["reviewer", "tasker"])
+
                     q2 = await client.post(
                         f"/api/threads/{tid}/queue",
                         headers=hdrs,
@@ -901,9 +996,19 @@ class TestCodexE2E(unittest.IsolatedAsyncioTestCase):
                     )
                     self.assertEqual(second_done["params"]["turn"]["status"], "completed")
 
-                    all_inputs = json.dumps([c["input"] for c in state.calls])
+                    third_done = owner.wait_event(
+                        lambda m: (
+                            m.get("method") == "turn/completed"
+                            and m["params"]["turn"]["id"] not in (run_id, second_done["params"]["turn"]["id"])
+                        )
+                    )
+                    self.assertEqual(third_done["params"]["turn"]["status"], "completed")
+
+                    all_inputs = json.dumps([c["input"] for c in state.calls], ensure_ascii=False)
                     self.assertIn("keep-queued-tasker", all_inputs)
+                    self.assertIn("queue-multi-edited", all_inputs)
                     self.assertIn("Capabilities from the `Tasker` plugin", all_inputs)
+                    self.assertIn("Capabilities from the `Reviewer` plugin", all_inputs)
                     self.assertNotIn("withdraw-this-msg", all_inputs)
                     self.assertEqual(owner.call("thread/queue/list", {"threadId": tid})["data"], [])
 

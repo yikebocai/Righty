@@ -336,20 +336,29 @@ impl App {
         self.rpc.emit(tid, "settings_updated", s.clone());
         Ok(s)
     }
+    async fn resolve_bots(&self, b: &Value) -> Result<Vec<Value>> {
+        // Only explicit picks may become tool mentions. A pasted Markdown example
+        // can contain a plugin URL without asking Codex to use that plugin.
+        let ids = models::bot_ids(b)?;
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let catalog = self.bots(None).await;
+        ids.into_iter()
+            .map(|id| {
+                catalog
+                    .iter()
+                    .find(|x| x["id"] == id)
+                    .cloned()
+                    .ok_or_else(|| Error::invalid("未找到已启用的 Righty Bot"))
+            })
+            .collect()
+    }
     async fn input(&self, device: &str, b: &Value) -> Result<Value> {
         let files = media::files(self, device, b)?;
-        let bot = if let Some(id) = b["botId"].as_str().filter(|s| !s.is_empty()) {
-            Some(
-                self.bots(None)
-                    .await
-                    .into_iter()
-                    .find(|x| x["id"] == id)
-                    .ok_or_else(|| Error::invalid("未找到已启用的 Righty Bot"))?,
-            )
-        } else {
-            None
-        };
-        models::input(strval(&b["text"]), bot.as_ref(), &files)
+        let bots = self.resolve_bots(b).await?;
+        let refs: Vec<&Value> = bots.iter().collect();
+        models::input(strval(&b["text"]), &refs, &files)
     }
     pub async fn receipt(&self, device: &str, id: &str) -> Result<Value> {
         if id.trim().is_empty() || id.len() > 128 {
@@ -541,19 +550,47 @@ impl App {
         }
         let mut input = sub["input"].clone();
         if op == "edit" {
-            let (prefix, _, suffix) =
-                models::queue_text_parts(items(&input)).ok_or_else(missing)?;
+            let parts = models::queue_edit_parts(items(&input)).ok_or_else(missing)?;
             let text = strval(&b["text"]).trim();
             if text.is_empty() {
                 return Err(Error::invalid("请填写可编辑的消息正文。"));
             }
-            for item in input.as_array_mut().unwrap() {
-                if item["type"] == "text" {
-                    item["text"] = json!(format!("{prefix}{text}{suffix}"));
+            let explicit_bots = b.get("botIds").is_some_and(|v| !v.is_null())
+                || b["botId"].as_str().is_some_and(|s| !s.is_empty());
+            let updated_input = if explicit_bots {
+                let bots = self.resolve_bots(b).await?;
+                let refs: Vec<&Value> = bots.iter().collect();
+                let (rebuilt_text, righty_mentions) =
+                    models::format_text_and_mentions(text, &refs)?;
+                let final_text = format!("{}{rebuilt_text}{}", parts.prefix, parts.suffix);
+                let mut rebuilt = Vec::new();
+                let mut inserted = false;
+                for item in input.as_array().into_iter().flatten() {
+                    if models::is_righty_mention_entry(item) {
+                        continue;
+                    }
+                    if item["type"] == "text" && !inserted {
+                        let mut updated = item.clone();
+                        updated["text"] = json!(final_text);
+                        rebuilt.push(updated);
+                        rebuilt.extend(righty_mentions.clone());
+                        inserted = true;
+                    } else {
+                        rebuilt.push(item.clone());
+                    }
                 }
-            }
+                Value::Array(rebuilt)
+            } else {
+                models::edit_queue_input(
+                    input.as_array_mut().unwrap(),
+                    &parts.prefix,
+                    text,
+                    &parts.suffix,
+                );
+                input
+            };
             let mut p = id;
-            p["input"] = input;
+            p["input"] = updated_input;
             self.call("thread/queue/update", p).await?;
             return self.queue_result(tid).await;
         }
@@ -725,10 +762,10 @@ impl App {
                 .await?;
             return Ok(json!({"ok":true,"turnId":turn}));
         }
-        if operation == "steer" && body["botId"].is_string() {
+        let input = self.input(device, &body).await?;
+        if operation == "steer" && models::has_righty_mention(&input) {
             return Err(bot_turn());
         }
-        let input = self.input(device, &body).await?;
         let cid = body["clientUserMessageId"]
             .as_str()
             .filter(|s| !s.is_empty())
@@ -779,7 +816,17 @@ impl App {
                 self.update(&t, &body["settings"]).await?;
             }
             let r = self.call("turn/start", p).await?;
-            json!({"ok":true,"turn":models::turn(&r["turn"]),"bot":body["botId"],"disposition":"started"})
+            let bot_ids: Vec<String> = input
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(models::righty_mention_bot_id)
+                .collect();
+            let first_bot = body["botId"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .or_else(|| bot_ids.first().map(String::as_str));
+            json!({"ok":true,"turn":models::turn(&r["turn"]),"bot":first_bot,"bots":bot_ids,"disposition":"started"})
         };
         if let Some(key) = answer_key {
             let mut state = self.state.lock().unwrap();

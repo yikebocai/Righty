@@ -14,6 +14,94 @@ fn plugin_path_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"^plugin://([^@/]+)@righty$").unwrap())
 }
 
+fn inline_righty_mention_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\[@([^\]\r\n]+)\]\(plugin://([^@/\s)]+)@righty\)").unwrap())
+}
+
+pub(crate) fn inline_righty_bot_ids(text: &str) -> Vec<String> {
+    let mut ids = Vec::new();
+    let mut seen = HashSet::new();
+    for cap in inline_righty_mention_re().captures_iter(text) {
+        let id = cap[2].to_string();
+        if seen.insert(id.clone()) {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
+pub(crate) fn is_righty_mention_entry(entry: &Value) -> bool {
+    entry.get("type").and_then(Value::as_str) == Some("mention")
+        && plugin_path_re().is_match(s(entry.get("path")))
+}
+
+pub(crate) fn righty_mention_bot_id(entry: &Value) -> Option<String> {
+    if entry.get("type").and_then(Value::as_str) != Some("mention") {
+        return None;
+    }
+    plugin_path_re()
+        .captures(s(entry.get("path")))
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str().to_string())
+}
+
+pub(crate) fn has_righty_mention(input: &Value) -> bool {
+    input
+        .as_array()
+        .is_some_and(|arr| arr.iter().any(is_righty_mention_entry))
+}
+
+fn sanitize_mention_name(name: &str, fallback: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .filter(|c| !matches!(c, ']' | '\r' | '\n'))
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        fallback.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub(crate) fn format_text_and_mentions(
+    body: &str,
+    bots: &[&Value],
+) -> Result<(String, Vec<Value>)> {
+    let mut seen_ids = HashSet::new();
+    let inline_ids: HashSet<String> = inline_righty_bot_ids(body).into_iter().collect();
+    let mut missing_prefixes: Vec<String> = Vec::new();
+    let mut mentions: Vec<Value> = Vec::new();
+
+    for bot in bots {
+        let id = bot["id"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| Error::invalid("无效的机器人配置。"))?;
+        if !seen_ids.insert(id) {
+            continue;
+        }
+        let raw_display = bot["displayName"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(id);
+        let display = sanitize_mention_name(raw_display, id);
+        let uri = format!("plugin://{id}@righty");
+        if !inline_ids.contains(id) {
+            missing_prefixes.push(format!("[@{display}]({uri})"));
+        }
+        mentions.push(json!({"type": "mention", "name": display, "path": uri}));
+    }
+
+    let full_text = if missing_prefixes.is_empty() {
+        body.to_string()
+    } else {
+        format!("{} {body}", missing_prefixes.join(" "))
+    };
+    Ok((full_text, mentions))
+}
+
 fn browser_activity_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
@@ -104,7 +192,32 @@ fn command_preview(value: &str) -> String {
     tail_chars(&cleaned, 1200).to_string()
 }
 
-pub fn input(text: &str, bot: Option<&Value>, files: &[PathBuf]) -> Result<Value> {
+pub fn bot_ids(body: &Value) -> Result<Vec<&str>> {
+    if body["botIds"].is_null() {
+        return Ok(body["botId"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .into_iter()
+            .collect());
+    }
+    let ids = body["botIds"]
+        .as_array()
+        .ok_or_else(|| Error::invalid("无效的机器人列表"))?;
+    let mut seen = HashSet::new();
+    let mut out = vec![];
+    for item in ids {
+        let id = item
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| Error::invalid("无效的机器人引用"))?;
+        if seen.insert(id) {
+            out.push(id)
+        }
+    }
+    Ok(out)
+}
+
+pub fn input(text: &str, bots: &[&Value], files: &[PathBuf]) -> Result<Value> {
     let mut body = text.trim().to_string();
     let mut images: Vec<Value> = Vec::new();
     for path in files {
@@ -127,33 +240,10 @@ pub fn input(text: &str, bot: Option<&Value>, files: &[PathBuf]) -> Result<Value
     if body.is_empty() {
         return Err(Error::new(400, "invalid_input", "消息内容不能为空。"));
     }
-    let Some(bot_val) = bot else {
-        let mut out = vec![json!({"type": "text", "text": body, "text_elements": []})];
-        out.extend(images);
-        return Ok(Value::Array(out));
-    };
-    let bot_id = bot_val
-        .get("id")
-        .map(value_to_str)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| Error::new(400, "invalid_input", "无效的机器人配置。"))?;
-    let display = bot_val
-        .get("displayName")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(&bot_id)
-        .to_string();
-    let plugin_uri = format!("plugin://{bot_id}@righty");
-    let marker = format!("[@{display}]({plugin_uri})");
-    let full_text = if body.contains(&plugin_uri) {
-        body
-    } else {
-        format!("{marker} {body}")
-    };
-    let mut out = vec![
-        json!({"type": "text", "text": full_text, "text_elements": []}),
-        json!({"type": "mention", "name": display, "path": plugin_uri}),
-    ];
+    let (full_text, mentions) = format_text_and_mentions(&body, bots)?;
+    let mut out = Vec::with_capacity(1 + mentions.len() + images.len());
+    out.push(json!({"type": "text", "text": full_text, "text_elements": []}));
+    out.extend(mentions);
     out.extend(images);
     Ok(Value::Array(out))
 }
@@ -734,7 +824,14 @@ pub fn turn(raw: &Value) -> Value {
     })
 }
 
-pub(crate) fn queue_text_parts(inputs: &[Value]) -> Option<(String, String, String)> {
+pub(crate) struct QueueEditParts {
+    pub prefix: String,
+    pub edit_text: String,
+    pub edit_mentions: Vec<Value>,
+    pub suffix: String,
+}
+
+pub(crate) fn queue_edit_parts(inputs: &[Value]) -> Option<QueueEditParts> {
     let texts: Vec<&Value> = inputs
         .iter()
         .filter(|e| e.get("type").and_then(Value::as_str) == Some("text"))
@@ -754,10 +851,12 @@ pub(crate) fn queue_text_parts(inputs: &[Value]) -> Option<(String, String, Stri
     let mut body = s(texts[0].get("text")).to_string();
     let mut prefix = String::new();
     for entry in inputs {
-        if entry.get("type").and_then(Value::as_str) == Some("mention") {
+        if entry.get("type").and_then(Value::as_str) == Some("mention")
+            && !is_righty_mention_entry(entry)
+        {
             let marker = format!("[@{}]({})", s(entry.get("name")), s(entry.get("path")));
             if let Some(rest) = body.strip_prefix(&marker) {
-                prefix = format!("{marker} ");
+                prefix.push_str(&format!("{marker} "));
                 body = rest.trim_start().to_string();
             }
         }
@@ -771,7 +870,145 @@ pub(crate) fn queue_text_parts(inputs: &[Value]) -> Option<(String, String, Stri
     if re.is_match(&body) {
         return None;
     }
-    Some((prefix, body, suffix))
+
+    let mut edit_text = String::new();
+    let mut edit_mentions: Vec<Value> = Vec::new();
+    let declared: HashSet<_> = inputs.iter().filter_map(righty_mention_bot_id).collect();
+    let mut seen_inline_paths: HashSet<String> = HashSet::new();
+    let mut cursor = 0usize;
+    let mut utf16_pos = 0usize;
+
+    for cap in inline_righty_mention_re().captures_iter(&body) {
+        let full = cap.get(0).unwrap();
+        let display = cap.get(1).unwrap().as_str();
+        let bot_id = cap.get(2).unwrap().as_str();
+        if !declared.contains(bot_id) {
+            continue;
+        }
+        let before = &body[cursor..full.start()];
+        edit_text.push_str(before);
+        utf16_pos += before.encode_utf16().count();
+
+        let token = format!("@{display}");
+        let start = utf16_pos;
+        let len = token.encode_utf16().count();
+        edit_text.push_str(&token);
+        utf16_pos += len;
+
+        seen_inline_paths.insert(format!("plugin://{bot_id}@righty"));
+        edit_mentions.push(json!({
+            "id": bot_id,
+            "token": token,
+            "start": start,
+        }));
+        cursor = full.end();
+    }
+    edit_text.push_str(&body[cursor..]);
+
+    // Defensive fallback for Righty mention entries without inline links in text.
+    let mut prepend = String::new();
+    let mut prepend_mentions: Vec<Value> = Vec::new();
+    let mut prepend_utf16 = 0usize;
+    let mut seen_prepend_paths: HashSet<String> = HashSet::new();
+    for entry in inputs {
+        if let Some(bot_id) = righty_mention_bot_id(entry) {
+            let path = s(entry.get("path")).to_string();
+            if seen_inline_paths.contains(&path) || !seen_prepend_paths.insert(path) {
+                continue;
+            }
+            let name = entry
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|n| !n.is_empty())
+                .unwrap_or(&bot_id);
+            let token = format!("@{name}");
+            let start = prepend_utf16;
+            let len = token.encode_utf16().count();
+            prepend.push_str(&token);
+            prepend.push(' ');
+            prepend_utf16 += len + 1;
+            prepend_mentions.push(json!({
+                "id": bot_id,
+                "token": token,
+                "start": start,
+            }));
+        }
+    }
+    if !prepend.is_empty() {
+        for m in &mut edit_mentions {
+            if let Some(obj) = m.as_object_mut()
+                && let Some(start) = obj.get("start").and_then(Value::as_u64)
+            {
+                obj.insert("start".into(), json!(start as usize + prepend_utf16));
+            }
+        }
+        prepend_mentions.extend(edit_mentions);
+        edit_mentions = prepend_mentions;
+        edit_text = format!("{prepend}{edit_text}");
+    }
+
+    Some(QueueEditParts {
+        prefix,
+        edit_text,
+        edit_mentions,
+        suffix,
+    })
+}
+
+// Resolve only the Righty links that were part of the queued input.
+pub fn edit_queue_input(input: &mut Vec<Value>, prefix: &str, text: &str, suffix: &str) {
+    let original = input
+        .iter()
+        .find(|i| i["type"] == "text")
+        .map(|i| s(i.get("text")).to_owned())
+        .unwrap_or_default();
+    let mut links = Vec::new();
+    for v in input.iter().filter(|i| i["type"] == "mention") {
+        let path = s(v.get("path"));
+        let name = format!("@{}", s(v.get("name")));
+        let link = format!("[{name}]({path})");
+        if plugin_path_re().is_match(path) && original.contains(&link) {
+            links.push((name, link, path.to_owned()));
+        }
+    }
+    links.sort_by_key(|(token, _, _)| std::cmp::Reverse(token.len()));
+    let mut used = HashSet::new();
+    let mut body = String::from(prefix);
+    let mut remaining = text;
+    while let Some(at) = remaining.find('@') {
+        let before = &remaining[..at];
+        let prev_ok = before
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_ascii_alphanumeric() && !matches!(c, '.' | '_' | '+' | '-'));
+        body.push_str(before);
+        remaining = &remaining[at..];
+        if prev_ok
+            && let Some((token, marker, path)) = links.iter().find(|(token, _, _)| {
+                remaining.starts_with(token)
+                    && remaining[token.len()..]
+                        .chars()
+                        .next()
+                        .is_none_or(|c| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-'))
+            })
+        {
+            body.push_str(marker);
+            used.insert(path.as_str());
+            remaining = &remaining[token.len()..];
+        } else {
+            body.push('@');
+            remaining = &remaining[1..];
+        }
+    }
+    body.push_str(remaining);
+    body.push_str(suffix);
+    input.retain_mut(|item| {
+        if item["type"] == "text" {
+            item["text"] = json!(body);
+        }
+        let path = s(item.get("path"));
+        item["type"] != "mention" || used.contains(path) || !links.iter().any(|(_, _, p)| p == path)
+    });
 }
 
 fn canonicalize_json(v: &Value) -> Value {
@@ -799,7 +1036,10 @@ pub fn queued(raw: &Value) -> Value {
         .map(Vec::as_slice)
         .unwrap_or(&[]);
     let (text, mentions) = normalize_user_input_list(Some(&inputs.to_vec()));
-    let edit_text = queue_text_parts(inputs).map(|(_, body, _)| body);
+    let (edit_text, edit_mentions) = match queue_edit_parts(inputs) {
+        Some(parts) => (Some(parts.edit_text), parts.edit_mentions),
+        None => (None, Vec::new()),
+    };
     let canonical = serde_json::to_string(&canonicalize_json(&Value::Array(inputs.to_vec())))
         .unwrap_or_else(|_| "[]".into());
     let revision = hex::encode(Sha256::digest(canonical.as_bytes()));
@@ -809,6 +1049,7 @@ pub fn queued(raw: &Value) -> Value {
         "text": text,
         "mentions": mentions,
         "editText": edit_text,
+        "editMentions": edit_mentions,
         "revision": revision,
     })
 }
@@ -826,14 +1067,14 @@ mod tests {
         let doc = tmp.path().join("notes.txt");
         fs::write(&doc, b"hello").unwrap();
 
-        assert!(input("   ", None, &[]).is_err());
+        assert!(input("   ", &[], &[]).is_err());
 
-        let only_img = input("", None, std::slice::from_ref(&img)).unwrap();
+        let only_img = input("", &[], std::slice::from_ref(&img)).unwrap();
         assert_eq!(only_img[0]["text"], "请查看图片。");
         assert_eq!(only_img[1]["type"], "localImage");
 
         let bot = json!({"id": "tasker", "displayName": "Tasker"});
-        let with_bot = input("运行", Some(&bot), &[doc]).unwrap();
+        let with_bot = input("运行", &[&bot], &[doc]).unwrap();
         let arr = with_bot.as_array().unwrap();
         assert!(
             arr[0]["text"]
@@ -924,6 +1165,173 @@ mod tests {
         }));
         assert_eq!(cua["failureLabel"], "电脑控制连接失败");
         assert_eq!(cua["resultPreview"], "");
+    }
+
+    #[test]
+    fn accepts_legacy_or_multiple_unique_bot_ids_in_text_order() {
+        assert_eq!(bot_ids(&json!({"botId":"tasker"})).unwrap(), ["tasker"]);
+        assert_eq!(
+            bot_ids(&json!({"botId":"coder","botIds":["coder","reviewer","coder"]})).unwrap(),
+            ["coder", "reviewer"]
+        );
+        assert!(bot_ids(&json!({"botIds":["coder", 3]})).is_err());
+        assert!(bot_ids(&json!({"botIds":"coder"})).is_err());
+    }
+
+    #[test]
+    fn inline_bots_survive_queue_edits_with_files() {
+        let coder = json!({"id":"coder","displayName":"Coder"});
+        let reviewer = json!({"id":"reviewer","displayName":"Reviewer"});
+        let text = "请 [@Coder](plugin://coder@righty) 写，再请 [@Reviewer](plugin://reviewer@righty) 审核。";
+        let mut data = input(text, &[&coder, &reviewer], &[]).unwrap();
+        let input = data.as_array_mut().unwrap();
+        assert_eq!(input[0]["text"], text);
+        assert_eq!(input[1]["path"], "plugin://coder@righty");
+        assert_eq!(input[2]["path"], "plugin://reviewer@righty");
+        let file =
+            "[附件：doc.txt](</tmp/s/uploads/aa-bb/0123456789abcdef0123456789abcdef/doc.txt>)";
+        input[0]["text"] = json!(format!("{text}\n\n{file}"));
+        input.push(json!({"type":"localImage","path":"/tmp/pic.png"}));
+        let parts = queue_edit_parts(input).unwrap();
+        assert_eq!(parts.edit_text, "请 @Coder 写，再请 @Reviewer 审核。");
+        assert_eq!(parts.edit_mentions.len(), 2);
+        edit_queue_input(input, &parts.prefix, "请 @Reviewer 检查", &parts.suffix);
+        assert_eq!(
+            input[0]["text"],
+            format!("请 [@Reviewer](plugin://reviewer@righty) 检查\n\n{file}")
+        );
+        assert_eq!(input[1]["path"], "plugin://reviewer@righty");
+        assert_eq!(input[2]["type"], "localImage");
+        assert_eq!(input.len(), 3);
+    }
+
+    #[test]
+    fn builds_multi_bot_inline_and_mixed_mentions() {
+        let helper = json!({"id": "helper", "displayName": "Helper Bot"});
+        let tasker = json!({"id": "tasker", "displayName": "Tasker"});
+        let reviewer = json!({"id": "reviewer", "displayName": "Reviewer"});
+        let msg = "请 [@Tasker](plugin://tasker@righty) 调研，再让 [@Reviewer](plugin://reviewer@righty) 审核，最后由 [@Tasker](plugin://tasker@righty) 汇总";
+        let out = input(msg, &[&helper, &tasker, &reviewer, &tasker], &[]).unwrap();
+        let arr = out.as_array().unwrap();
+        assert_eq!(
+            arr[0]["text"],
+            format!("[@Helper Bot](plugin://helper@righty) {msg}")
+        );
+        assert_eq!(arr.len(), 4);
+        assert_eq!(
+            arr[1],
+            json!({"type": "mention", "name": "Helper Bot", "path": "plugin://helper@righty"})
+        );
+        assert_eq!(
+            arr[2],
+            json!({"type": "mention", "name": "Tasker", "path": "plugin://tasker@righty"})
+        );
+        assert_eq!(
+            arr[3],
+            json!({"type": "mention", "name": "Reviewer", "path": "plugin://reviewer@righty"})
+        );
+        assert!(has_righty_mention(&out));
+    }
+
+    #[test]
+    fn quoted_plugin_links_stay_plain_text() {
+        let text = "示例 [@Coder](plugin://coder@righty)";
+        let inputs = input(text, &[], &[]).unwrap();
+        let parts = queue_edit_parts(inputs.as_array().unwrap()).unwrap();
+        assert_eq!(parts.edit_text, text);
+        assert!(parts.edit_mentions.is_empty());
+        assert!(!has_righty_mention(&inputs));
+    }
+
+    #[test]
+    fn queued_edit_parts_handles_utf16_emoji_and_non_righty_prefix() {
+        let raw = json!({
+            "id": "q-multi",
+            "clientUserMessageId": "cid-multi",
+            "input": [
+                {
+                    "type": "text",
+                    "text": "[@Doc](file:///tmp/doc.md) 🚀请 [@Tasker](plugin://tasker@righty) 和 [@Reviewer Bot](plugin://reviewer@righty) 一起看\n\n[附件：notes.txt](</tmp/s/uploads/aa-bb/0123456789abcdef0123456789abcdef/notes.txt>)",
+                },
+                {"type": "mention", "name": "Doc", "path": "file:///tmp/doc.md"},
+                {"type": "mention", "name": "Tasker", "path": "plugin://tasker@righty"},
+                {"type": "mention", "name": "Reviewer Bot", "path": "plugin://reviewer@righty"},
+            ],
+        });
+        let q = queued(&raw);
+        let edit_text = q["editText"].as_str().unwrap();
+        assert_eq!(edit_text, "🚀请 @Tasker 和 @Reviewer Bot 一起看");
+        let utf16: Vec<u16> = edit_text.encode_utf16().collect();
+        let em = q["editMentions"].as_array().unwrap();
+        assert_eq!(em.len(), 2);
+        let slice = |m: &Value| {
+            let start = m["start"].as_u64().unwrap() as usize;
+            let len = m["token"].as_str().unwrap().encode_utf16().count();
+            String::from_utf16(&utf16[start..start + len]).unwrap()
+        };
+        assert_eq!(em[0]["id"], "tasker");
+        assert_eq!(slice(&em[0]), "@Tasker");
+        assert_eq!(em[1]["id"], "reviewer");
+        assert_eq!(slice(&em[1]), "@Reviewer Bot");
+        assert_eq!(q["mentions"].as_array().unwrap().len(), 3);
+        assert_eq!(q["revision"].as_str().unwrap().len(), 64);
+
+        let parts = queue_edit_parts(raw["input"].as_array().unwrap()).unwrap();
+        assert_eq!(parts.prefix, "[@Doc](file:///tmp/doc.md) ");
+        assert!(parts.suffix.contains("notes.txt"));
+    }
+
+    #[test]
+    fn queued_edit_parts_prepends_unplaced_righty_mentions() {
+        let raw = json!({
+            "id": "q-legacy",
+            "input": [
+                {"type": "text", "text": "帮我处理 [@Reviewer](plugin://reviewer@righty)"},
+                {"type": "mention", "name": "Tasker", "path": "plugin://tasker@righty"},
+                {"type": "mention", "name": "Reviewer", "path": "plugin://reviewer@righty"},
+            ],
+        });
+        let q = queued(&raw);
+        let edit_text = q["editText"].as_str().unwrap();
+        assert_eq!(edit_text, "@Tasker 帮我处理 @Reviewer");
+        let utf16: Vec<u16> = edit_text.encode_utf16().collect();
+        let em = q["editMentions"].as_array().unwrap();
+        assert_eq!(em.len(), 2);
+        assert_eq!(em[0]["id"], "tasker");
+        assert_eq!(em[0]["start"], 0);
+        let s1 = em[1]["start"].as_u64().unwrap() as usize;
+        let l1 = em[1]["token"].as_str().unwrap().encode_utf16().count();
+        assert_eq!(
+            String::from_utf16(&utf16[s1..s1 + l1]).unwrap(),
+            "@Reviewer"
+        );
+    }
+
+    #[test]
+    fn edit_queue_input_respects_mention_boundaries() {
+        let mut input = vec![
+            json!({"type": "text", "text": "[@Doc](file:///tmp/doc.md) [@Task](plugin://task@righty) [@Reviewer](plugin://reviewer@righty)"}),
+            json!({"type": "mention", "name": "Doc", "path": "file:///tmp/doc.md"}),
+            json!({"type": "mention", "name": "Task", "path": "plugin://task@righty"}),
+            json!({"type": "mention", "name": "Reviewer", "path": "plugin://reviewer@righty"}),
+        ];
+        edit_queue_input(
+            &mut input,
+            "[@Doc](file:///tmp/doc.md) ",
+            "user@Taskforce.com 和 @Task!",
+            "",
+        );
+        assert_eq!(
+            input[0]["text"],
+            "[@Doc](file:///tmp/doc.md) user@Taskforce.com 和 [@Task](plugin://task@righty)!"
+        );
+        assert!(input.iter().any(|i| i["path"] == "file:///tmp/doc.md"));
+        assert!(input.iter().any(|i| i["path"] == "plugin://task@righty"));
+        assert!(
+            !input
+                .iter()
+                .any(|i| i["path"] == "plugin://reviewer@righty")
+        );
     }
 
     #[test]

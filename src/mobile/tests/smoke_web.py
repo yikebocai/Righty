@@ -32,7 +32,7 @@ window.fetch = async (path, options={}) => {
         window.polls = (window.polls||0)+1;
         return reply({activity:window.taskMap || {}, liveThreadIds:window.sharedIds});
     }
-    if (path === "/api/bots") return reply({bots:[]});
+    if (path === "/api/bots") return reply({bots:window.testBots || []});
     if (path === "/api/threads?view=projects") {
         if (window.listFailed) return reply({message:"暂时离线"},503);
         return reply({threads,projects,codexConnected:true});
@@ -102,7 +102,178 @@ window.EventSource = class extends EventTarget {
 """
 
 
+def inline_bot_mentions(browser):
+    page = browser.new_page(viewport={"width": 375, "height": 780}, is_mobile=True, has_touch=True)
+    bots = [{"id": name.lower(), "displayName": name, "pluginUri": f"plugin://{name.lower()}@righty",
+             "enabled": True} for name in ("Coder", "Reviewer")]
+    page.add_init_script("window.testBots = " + json.dumps(bots) + ";\n" + MOCK)
+
+    def local(route):
+        name = urlparse(route.request.url).path.lstrip("/") or "index.html"
+        if name not in {file.name for file in WEB.iterdir()}:
+            return route.abort()
+        route.fulfill(path=WEB / name)
+
+    page.route("**/*", local)
+    page.set_default_timeout(5000)
+    page.goto("https://righty.test/")
+    composer = page.locator("#composer-input")
+
+    def new_thread():
+        page.click("#btn-new-thread")
+        page.locator(".project-choice").first.click()
+        composer.wait_for()
+
+    def pick(name, trigger="@"):
+        page.keyboard.insert_text(trigger)
+        page.locator(f'[data-bot-id="{name.lower()}"]').tap()
+        assert composer.evaluate("el => el === document.activeElement")
+        assert "@" + name in composer.input_value()
+
+    new_thread()
+    composer.fill("👋先写，之后复核。")
+    composer.evaluate("el => el.setSelectionRange(3, 3)")
+    pick("Coder")
+    page.keyboard.insert_text("帮我")
+    composer.evaluate("el => {const i = el.value.indexOf('复核'); el.setSelectionRange(i, i)}")
+    pick("Reviewer", "＠")
+    page.keyboard.insert_text("帮我")
+    text = composer.input_value()
+    assert text.replace(" ", "") == "👋先@Coder帮我写，之后@Reviewer帮我复核。"
+    page.click("#btn-back-threads")
+    new_thread()
+    assert composer.input_value() == text
+    page.evaluate("window.behavior = 'reject'")
+    page.click("#send")
+    page.wait_for_selector("#send:enabled")
+    assert composer.input_value() == text
+    composer.evaluate("""el => {
+        el.focus();
+        const i = el.value.indexOf('@Coder');
+        el.setSelectionRange(i, i + 6);
+    }""")
+    page.keyboard.press("Backspace")
+    page.click("#send")
+    page.wait_for_function("writes.length === 2")
+    one, two = page.evaluate("writes")
+    assert one["botIds"] == ["coder", "reviewer"]
+    assert one["text"] == text.replace("@Coder", "[@Coder](plugin://coder@righty)").replace(
+        "@Reviewer", "[@Reviewer](plugin://reviewer@righty)")
+    assert two["botIds"] == ["reviewer"] and "coder" not in two["text"].lower()
+
+    # Typing @ directly before an existing mention (@@Reviewer) preserves both mentions,
+    # and inserting a whole email address does not trigger the picker.
+    page.click("#btn-back-threads")
+    new_thread()
+    composer.fill("请看。")
+    composer.evaluate("el => el.setSelectionRange(2, 2)")
+    pick("Reviewer")
+    composer.evaluate("el => {const i = el.value.indexOf('@Reviewer'); el.setSelectionRange(i, i)}")
+    page.keyboard.insert_text("@")
+    page.locator('[data-bot-id="coder"]').tap()
+    both = composer.input_value()
+    assert both.startswith("请看@Coder @Reviewer") and both.endswith("。"), both
+    composer.evaluate("el => el.setSelectionRange(el.value.length, el.value.length)")
+    page.keyboard.insert_text("user@example.org")
+    assert page.locator("#sheet-bots").is_hidden()
+    composer.fill("firstthen")
+    composer.evaluate("el => el.setSelectionRange(5, 5)")
+    pick("Coder")
+    assert composer.input_value() == "first@Coder then"
+
+    # Queue flow: send multi-bot message, hide steer, edit text + add/remove bot in #queue-edit.
+    page.click("#btn-back-threads")
+    page.evaluate("""() => {
+        const baseFetch = window.fetch;
+        window.queueEdits = [];
+        window.fetch = async (path, options={}) => {
+            if (path.endsWith("/queue") && options.method === "POST") {
+                const data = JSON.parse(options.body);
+                (window.enqueued ||= []).push(data);
+                const text = data.text
+                    .replace(/\\[@Coder\\]\\(plugin:\\/\\/coder@righty\\)/g, "@Coder")
+                    .replace(/\\[@Reviewer\\]\\(plugin:\\/\\/reviewer@righty\\)/g, "@Reviewer");
+                const editMentions = [
+                    {id: "coder", token: "@Coder", start: text.indexOf("@Coder")},
+                    {id: "reviewer", token: "@Reviewer", start: text.indexOf("@Reviewer")},
+                ].filter(m => m.start >= 0);
+                return new Response(JSON.stringify({
+                    queue: [{
+                        id: "q-bot",
+                        clientUserMessageId: data.clientUserMessageId,
+                        text,
+                        editText: text,
+                        editMentions,
+                        mentions: [{name: "Coder", isRighty: true}, {name: "Reviewer", isRighty: true}],
+                        revision: "rev-bot-1",
+                    }]
+                }));
+            }
+            if (path.endsWith("/queue/q-bot/edit")) {
+                const data = JSON.parse(options.body);
+                window.queueEdits.push(data);
+                return new Response(JSON.stringify({queue: [{
+                    id: "q-bot",
+                    text: data.text.replace(/\\[@([^\\]]+)\\]\\(plugin:\\/\\/[^@]+@righty\\)/g, "@$1"),
+                    editText: data.text,
+                    editMentions: [],
+                    mentions: (data.botIds || []).map(id => ({name: id, isRighty: true})),
+                    revision: "rev-bot-2",
+                }]}));
+            }
+            return baseFetch(path, options);
+        };
+    }""")
+    page.locator(".thread-card-title").filter(has_text="old").click()
+    page.wait_for_selector(".msg-row")
+    page.evaluate("""() => {
+        window.streams.at(-1).dispatchEvent(new MessageEvent("snapshot", {data: JSON.stringify({
+            thread: {id: "old"}, mode: "live", codexConnected: true, activeTurnId: "t1",
+            turns: [{id: "t1", status: "inProgress", items: []}], approvals: [], queue: [],
+            bots: window.testBots, capabilities: {canSteer: true, canQueue: true},
+        })}));
+    }""")
+    page.wait_for_selector("#send:enabled")
+    composer.fill("任务：完成。")
+    composer.evaluate("el => el.setSelectionRange(3, 3)")
+    pick("Coder")
+    page.keyboard.insert_text("然后")
+    pick("Reviewer")
+    page.click("#send")
+    page.wait_for_selector(".queue-card")
+    assert page.locator(".queue-actions button").all_text_contents() == ["撤回", "编辑"]
+    queued_req = page.evaluate("window.enqueued.at(-1)")
+    assert queued_req["botIds"] == ["coder", "reviewer"]
+    assert queued_req["text"] == "任务：[@Coder](plugin://coder@righty) 然后@Reviewer 完成。".replace(
+        "@Reviewer", "[@Reviewer](plugin://reviewer@righty)"
+    )
+
+    page.click(".queue-actions .edit-btn")
+    q_input = page.locator("#queue-edit")
+    assert q_input.input_value() == "任务：@Coder 然后@Reviewer 完成。"
+    # Remove @Reviewer and re-insert @Reviewer at the end via @ picker inside #queue-edit.
+    q_input.evaluate("""el => {
+        el.focus();
+        const i = el.value.indexOf('@Reviewer');
+        el.setSelectionRange(i, i + 9);
+    }""")
+    page.keyboard.press("Backspace")
+    q_input.evaluate("el => el.setSelectionRange(el.value.length, el.value.length)")
+    page.keyboard.insert_text(" ")
+    page.keyboard.insert_text("@")
+    page.locator('[data-bot-id="reviewer"]').tap()
+    assert page.locator("#sheet-menu").is_visible()
+    assert q_input.evaluate("el => el === document.activeElement")
+    page.click("#queue-save")
+    page.wait_for_selector("#queue-save", state="hidden")
+    edited_req = page.evaluate("window.queueEdits.at(-1)")
+    assert edited_req["botIds"] == ["coder", "reviewer"]
+    assert edited_req["text"] == "任务：[@Coder](plugin://coder@righty) 然后 完成。 [@Reviewer](plugin://reviewer@righty)"
+    page.close()
+
+
 def run(browser):
+    inline_bot_mentions(browser)
     page = browser.new_page(viewport={"width": 375, "height": 780}, is_mobile=True, has_touch=True)
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))

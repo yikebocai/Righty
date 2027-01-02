@@ -15,7 +15,9 @@
     currentThreadId: null,
     snapshot: null,
     bots: [],
-    selectedBot: null,
+    botSpans: [],
+    composerText: "",
+    mentionTarget: null,
     draftClientMsgId: null,
     pending: new Map(),
     unconfirmed: new Set(),
@@ -296,6 +298,9 @@
     state.bots = [];
     $("thread-filter").value = "";
     $("composer-input").value = "";
+    state.botSpans = [];
+    state.composerText = "";
+    state.mentionTarget = null;
     $("timeline-items").replaceChildren();
     $("approvals-dock").replaceChildren();
     $("queue-items-list").replaceChildren();
@@ -309,6 +314,7 @@
 
   // Sheets & Modals
   function closeSheets() {
+    state.mentionTarget = null;
     $("sheet-backdrop").classList.add("hidden");
     $("sheet-bots").classList.add("hidden");
     $("sheet-menu").classList.add("hidden");
@@ -316,9 +322,11 @@
   }
 
   function openSheet(id) {
+    const target = id === "sheet-bots" ? state.mentionTarget : null;
     $("toast").classList.add("hidden");
     $("composer-input").blur();
     closeSheets();
+    state.mentionTarget = target;
     $("sheet-backdrop").classList.remove("hidden");
     $(id).classList.remove("hidden");
   }
@@ -369,7 +377,9 @@
     closeSheets();
     state.currentThreadId = null;
     state.snapshot = null;
-    state.selectedBot = null;
+    state.botSpans = [];
+    state.composerText = "";
+    state.mentionTarget = null;
     showView("threads");
     await refreshThreads();
   }
@@ -647,7 +657,8 @@
     const draft = drafts.get(threadId);
     state.files = draft?.files || [];
     renderFiles();
-    state.selectedBot = draft?.bot || null;
+    state.botSpans = cloneBotSpans(draft?.botSpans);
+    state.composerText = draft?.text || "";
     state.draftClientMsgId = draft?.messageId || null;
     $("composer-input").value = draft?.text || "";
     showView("thread");
@@ -685,7 +696,7 @@
         const data = await readWithTimeout("/api/bots");
         if (state.snapshot === snap) {
           state.bots = data.bots || [];
-          if (!$("sheet-bots").classList.contains("hidden")) openBotsSheet(state.mentionAt);
+          if (!$("sheet-bots").classList.contains("hidden") && state.mentionTarget) openBotsSheet(state.mentionTarget);
         }
       } catch (_) { /* Plain messages still work without a bot catalog. */ }
       return;
@@ -1409,7 +1420,7 @@
   }
 
   function userText(item) {
-    return (item.text || "").replace(/\[@([^\]\n]+)\]\(plugin:\/\/[a-zA-Z0-9_-]+@righty\)/g, "@$1");
+    return (item.text || "").replace(/\[@([^\]\n]+)\]\(plugin:\/\/[^@/\s)]+@righty\)/g, "@$1");
   }
 
   function renderItemHtml(item, turnId) {
@@ -1832,16 +1843,57 @@
       `<p class="sheet-tip">${ui("保存后保留原排队位置和附件。")}</p>` +
       `<button type="button" class="btn btn-block" id="queue-save">${ui("保存")}</button>`;
     const input = $("queue-edit"), save = $("queue-save");
+    const initialSpans = cloneBotSpans(item.editMentions);
+    let editSpans = initialSpans;
+    let prevText = item.editText;
     input.value = item.editText;
-    input.oninput = () => { save.disabled = !input.value.trim() || input.value === item.editText; };
-    input.oninput();
+    const syncSave = () => {
+      save.disabled = !input.value.trim() || (input.value === item.editText && botSpansEqual(editSpans, initialSpans));
+    };
+    const triggerQueueBot = (event) => {
+      const target = event.target;
+      const at = target.selectionStart - 1;
+      if (!target.readOnly && (event.data === "@" || event.data === "＠") &&
+          target.value[at] === event.data &&
+          $("sheet-bots").classList.contains("hidden")) {
+        openBotsSheet({
+          input,
+          at,
+          restoreMenu: true,
+          getSpans: () => editSpans,
+          setSpans: (next) => { editSpans = next; },
+          onAfterInsert: (text) => {
+            prevText = text;
+            syncSave();
+          },
+        });
+      }
+    };
+    input.addEventListener("compositionend", triggerQueueBot);
+    input.oninput = (event) => {
+      editSpans = syncBotSpans(prevText, input.value, editSpans, input.selectionStart);
+      prevText = input.value;
+      syncSave();
+      if (event && !event.isComposing && event.inputType !== "insertFromPaste") triggerQueueBot(event);
+    };
+    syncSave();
     save.onclick = async () => {
       if (save.disabled || state.currentThreadId !== tid) return;
       save.disabled = input.readOnly = true;
-      const saved = await changeQueue(tid, item, "edit", { text: input.value });
+      const raw = input.value;
+      const text = raw.trim();
+      const offset = raw.length - raw.trimStart().length;
+      const shifted = editSpans
+        .map((m) => ({ ...m, start: m.start - offset }))
+        .filter((m) => m.start >= 0 && text.startsWith(m.token, m.start));
+      const payload = botInput(text, shifted);
+      const saved = await changeQueue(tid, item, "edit", {
+        text: payload.text,
+        botIds: payload.botIds || [],
+      });
       if (saved && input.isConnected && state.currentThreadId === tid) closeSheets();
       input.readOnly = false;
-      input.oninput();
+      syncSave();
     };
     openSheet("sheet-menu");
     input.focus();
@@ -1919,8 +1971,8 @@
     const id = state.currentThreadId;
     if (!id) return;
     const text = $("composer-input").value;
-    if (text || state.files.length || state.selectedBot || state.snapshot?.target && state.snapshot.settings) {
-      drafts.set(id, { text, files: state.files, bot: state.selectedBot, settings: state.snapshot?.target && state.snapshot.settings, messageId: state.draftClientMsgId });
+    if (text || state.files.length || state.snapshot?.target && state.snapshot.settings) {
+      drafts.set(id, { text, files: state.files, botSpans: cloneBotSpans(state.botSpans), settings: state.snapshot?.target && state.snapshot.settings, messageId: state.draftClientMsgId });
     } else drafts.delete(id);
   }
 
@@ -2371,9 +2423,6 @@
     const disabled = !ready(snap);
     input.readOnly = !!checkingDraft;
     $("attach").disabled = input.readOnly;
-    $("btn-clear-bot").disabled = input.readOnly;
-    $("selected-bot-bar").classList.toggle("hidden", !state.selectedBot);
-    $("selected-bot-name").textContent = state.selectedBot?.displayName || state.selectedBot?.id || "";
     const selected = pendingModels.get(state.currentThreadId) || snap?.settings;
     const model = selected?.model || snap?.thread?.model;
     const effort = selected?.effort || snap?.thread?.reasoningEffort;
@@ -2385,7 +2434,7 @@
     const send = $("send");
     const hasText = !!input.value.trim() || !!state.files.length;
     const active = !!activeSharedTurn(snap);
-    const stop = active && snap.capabilities?.canInterrupt !== false && !hasText && !state.selectedBot;
+    const stop = active && snap.capabilities?.canInterrupt !== false && !hasText;
     send.disabled = disabled || (!stop && !hasText) || (state.submitting && stop);
     send.dataset.mode = stop ? "stop" : snap?.mode === "live" && !active ? "start" : "queue";
     if (check) {
@@ -2589,7 +2638,8 @@
   // Only the next unsent draft belongs to the composer.
   function useDraft(job = {}) {
     state.files = job.files || [];
-    state.selectedBot = job.bot || null;
+    state.botSpans = cloneBotSpans(job.botSpans);
+    state.composerText = job.text || "";
     state.draftClientMsgId = job.messageId || null;
     $("composer-input").value = job.text || "";
     renderFiles();
@@ -2598,7 +2648,7 @@
   }
 
   function hasDraft() {
-    return !!($("composer-input").value || state.files.length || state.selectedBot);
+    return !!($("composer-input").value || state.files.length);
   }
 
   function discardJob(tid, job) {
@@ -2675,23 +2725,27 @@
     }
   }
 
-  function draftPreview({bot, text, files}) {
-    return [bot && "@" + (bot.displayName || bot.id), text, ...files.map(f => "📎 " + f.file.name)]
+  function draftPreview({text, files}) {
+    return [text, ...files.map(f => "📎 " + f.file.name)]
       .filter(Boolean).join("\n");
   }
 
   function sendMessage(mode) {
     const tid = state.currentThreadId;
     const snap = state.snapshot;
-    const text = $("composer-input").value.trim();
+    const raw = $("composer-input").value;
+    const text = raw.trim();
     if (!tid || !ready(snap) || (!text && !state.files.length)) return;
     const creating = snap.target && !state.submitting;
     const messageId = getDraftClientId();
-    const bot = state.selectedBot;
+    const offset = raw.length - raw.trimStart().length;
+    const botSpans = state.botSpans
+      .map((m) => ({ ...m, start: m.start - offset }))
+      .filter((m) => m.start >= 0 && text.startsWith(m.token, m.start));
     const files = state.files;
-    const preview = draftPreview({bot, text, files});
+    const preview = draftPreview({text, files});
     const job = {
-      messageId, text, files, bot, preview, mode, target: creating ? snap.target : null, settings: snap.settings,
+      messageId, text, files, botSpans, preview, mode, target: creating ? snap.target : null, settings: snap.settings,
       history: snap.mode === "history" && snap.capabilities?.canContinue, chosen: pendingModels.get(tid),
       phase: "waiting", label: ui("等待发送"),
     };
@@ -2709,8 +2763,8 @@
     if (state.pending.has(tid)) return;
     const job = state.outbox.get(tid)?.find(j => j.phase === "waiting");
     if (!job) return;
-    const { messageId: clientUserMessageId, text, files, bot, target, settings, preview } = job;
-    const botId = bot?.id || null;
+    const { messageId: clientUserMessageId, text, files, botSpans = [], target, settings, preview } = job;
+    const payload = botInput(text, botSpans);
     const checking = target && state.unconfirmed.has(clientUserMessageId);
     const device = state.device;
     const current = () => state.pending.get(tid) === job && device === state.device;
@@ -2726,7 +2780,7 @@
       posted = true;
       if (target) {
         const result = await createWithReceipt(tid, {
-          targetId: target.id, text, clientUserMessageId, botId, attachmentIds, settings,
+          targetId: target.id, ...payload, clientUserMessageId, attachmentIds, settings,
         }, checking);
         if (!current()) return;
         const threadId = result.threadId;
@@ -2741,7 +2795,7 @@
         for (const next of remaining) next.target = null;
         // The real thread can already be open on the phone before its
         // creation receipt arrives. Preserve both independently typed drafts.
-        if (nextDraft && (nextDraft.text || nextDraft.files.length || nextDraft.bot)) {
+        if (nextDraft && (nextDraft.text || nextDraft.files.length)) {
           const viewing = state.currentThreadId === threadId;
           if (viewing ? hasDraft() : drafts.has(threadId)) {
             remaining.push({...nextDraft, messageId: nextDraft.messageId || genId(),
@@ -2772,7 +2826,7 @@
       }
       const chosen = job.chosen === pendingModels.get(tid) ? job.chosen : null;
       const post = path => api("/api/threads/" + encodeURIComponent(tid) + path, {
-        method: "POST", json: { text, clientUserMessageId, botId, attachmentIds,
+        method: "POST", json: { ...payload, clientUserMessageId, attachmentIds,
           settings: path === "/continue" ? chosen : undefined },
       });
       let res;
@@ -2838,7 +2892,7 @@
         if (active() && !hasDraft()) {
           discardJob(tid, job);
           useDraft(job);
-        } else if (!active() && !drafts.get(tid)?.text && !drafts.get(tid)?.files?.length && !drafts.get(tid)?.bot) {
+        } else if (!active() && !drafts.get(tid)?.text && !drafts.get(tid)?.files?.length) {
           discardJob(tid, job);
           drafts.set(tid, job);
         }
@@ -2948,16 +3002,113 @@
     }
   }
 
+  // Store only explicit picks. Textarea selections and slice both use UTF-16 offsets.
+  function cloneBotSpans(spans) {
+    if (!Array.isArray(spans)) return [];
+    return spans
+      .filter((m) => m && typeof m.id === "string" && m.id && typeof m.token === "string" && m.token && Number.isInteger(m.start) && m.start >= 0)
+      .map((m) => ({ id: m.id, start: m.start, token: m.token }))
+      .sort((a, b) => a.start - b.start);
+  }
+
+  function botSpansEqual(a, b) {
+    if (a.length !== b.length) return false;
+    return a.every((m, i) => m.id === b[i].id && m.start === b[i].start && m.token === b[i].token);
+  }
+
+  function syncBotSpans(prevText, nextText, spans, caret) {
+    if (!spans.length) return [];
+    if (prevText === nextText) return spans.filter((m) => nextText.startsWith(m.token, m.start));
+    const delta = nextText.length - prevText.length;
+    let p = 0;
+    let oldEnd = prevText.length;
+    const tail = typeof caret === "number" && caret >= 0 && caret <= nextText.length ? nextText.length - caret : -1;
+    if (tail >= 0 && prevText.length >= tail && prevText.endsWith(nextText.slice(caret))) {
+      oldEnd = prevText.length - tail;
+      const maxP = Math.min(oldEnd, caret);
+      while (p < maxP && prevText[p] === nextText[p]) p++;
+    } else {
+      const minLen = Math.min(prevText.length, nextText.length);
+      while (p < minLen && prevText[p] === nextText[p]) p++;
+      let newEnd = nextText.length;
+      while (oldEnd > p && newEnd > p && prevText[oldEnd - 1] === nextText[newEnd - 1]) {
+        oldEnd--;
+        newEnd--;
+      }
+    }
+    return spans
+      .flatMap((m) => {
+        if (m.start >= oldEnd) return [{ ...m, start: m.start + delta }];
+        if (m.start + m.token.length <= p) return [m];
+        return []; // Editing the name turns it back into ordinary text.
+      })
+      .filter((m) => m.start >= 0 && nextText.startsWith(m.token, m.start));
+  }
+
+  function insertBotMention(input, spans, bot, at) {
+    const token = "@" + (bot.displayName || bot.id);
+    const next = input.value[at + 1] || "";
+    const replacement = token + (/\s|[，。！？、；：,.:;!?]/.test(next) ? "" : " ");
+    const shift = replacement.length - 1;
+    const updated = spans
+      .flatMap((m) => {
+        if (m.start >= at + 1) return [{ ...m, start: m.start + shift }];
+        if (m.start + m.token.length <= at) return [m];
+        return [];
+      });
+    input.setRangeText(replacement, at, at + 1, "end");
+    const caret = Math.min(input.value.length, at + replacement.length + (next === " " ? 1 : 0));
+    updated.push({ id: bot.id, start: at, token });
+    updated.sort((a, b) => a.start - b.start);
+    return { spans: updated, text: input.value, caret };
+  }
+
+  function botInput(text, spans) {
+    // Spans stay in document order, including repeated mentions of the same bot.
+    const ids = new Set();
+    let cursor = 0, linked = "";
+    for (const { start, token, id } of spans) {
+      if (start < cursor || !text.startsWith(token, start)) continue;
+      ids.add(id);
+      const safe = token.replace(/[\]\r\n]/g, "");
+      linked += text.slice(cursor, start) + "[" + safe + "](plugin://" + id + "@righty)";
+      cursor = start + token.length;
+    }
+    if (!ids.size) return { text };
+    const botIds = [...ids];
+    return { text: linked + text.slice(cursor), botIds, botId: botIds[0] };
+  }
+
+  function composerMentionTarget(at) {
+    const input = $("composer-input");
+    return {
+      input,
+      at,
+      restoreMenu: false,
+      getSpans: () => state.botSpans,
+      setSpans: (next) => { state.botSpans = next; },
+      onAfterInsert: (text) => {
+        state.composerText = text;
+        state.draftClientMsgId = null;
+        renderComposer();
+        autoResizeTextarea();
+      },
+    };
+  }
+
   // Bots Drawer
-  function openBotsSheet(at) {
-    state.mentionAt = at;
+  function openBotsSheet(targetOrAt) {
+    const target = typeof targetOrAt === "number" ? composerMentionTarget(targetOrAt) : targetOrAt;
+    if (!target) return;
+    state.mentionTarget = target;
+    const activeSpans = target.getSpans();
     const listEl = $("bots-list");
     if (!state.bots || state.bots.length === 0) {
       listEl.innerHTML = `<p class="muted">${ui("未发现已启用的 Righty Bot。")}</p>`;
     } else {
       listEl.innerHTML = state.bots
         .map((b) => {
-          const selected = state.selectedBot?.id === b.id;
+          const selected = activeSpans.some((m) => m.id === b.id);
           const name = b.displayName || b.id;
           const cli = { agy: "Antigravity", grok: "Grok", codex: "Codex" }[b.provider] || b.provider;
           const ready = b.mcpReady === false ? ui("待加载") : "";
@@ -2974,20 +3125,42 @@
       for (const el of listEl.querySelectorAll(".bot-item")) {
         el.addEventListener("click", () => {
           const bid = el.getAttribute("data-bot-id");
-          state.selectedBot = state.bots.find((x) => x.id === bid) || null;
-          const input = $("composer-input");
-          if (input.value[at] === "@" || input.value[at] === "＠") {
-            input.setRangeText("", at, at + 1, "end");
+          const bot = state.bots.find((b) => b.id === bid);
+          const { input, at, restoreMenu } = target;
+          if (!bot || !input.isConnected || !["@", "＠"].includes(input.value[at])) {
+            return restoreMenu ? restoreMenuSheet(target) : closeSheets();
           }
-          state.draftClientMsgId = null;
-          closeSheets();
-          renderComposer();
-          input.focus();
-          autoResizeTextarea();
+          const result = insertBotMention(input, target.getSpans(), bot, at);
+          target.setSpans(result.spans);
+          target.onAfterInsert?.(result.text, result.caret);
+          if (restoreMenu) restoreMenuSheet(target, result.caret);
+          else {
+            closeSheets();
+            input.focus();
+            input.setSelectionRange(result.caret, result.caret);
+          }
         });
       }
     }
     openSheet("sheet-bots");
+  }
+
+  function dismissSheet() {
+    const target = state.mentionTarget;
+    if (target?.restoreMenu) return restoreMenuSheet(target);
+    closeSheets();
+    if (target?.input.isConnected) target.input.focus();
+  }
+
+  function restoreMenuSheet(target, caret = target.at + 1) {
+    state.mentionTarget = null;
+    $("sheet-bots").classList.add("hidden");
+    $("sheet-menu").classList.remove("hidden");
+    if (target.input?.isConnected) {
+      target.input.focus();
+      const pos = Math.min(target.input.value.length, Math.max(0, caret));
+      target.input.setSelectionRange(pos, pos);
+    }
   }
 
   // Menus
@@ -3288,9 +3461,9 @@
     resize();
     $("btn-thread-menu").addEventListener("click", openThreadMenu);
     $("model-picker").addEventListener("click", openModelPicker);
-    $("btn-close-bots").addEventListener("click", closeSheets);
+    $("btn-close-bots").addEventListener("click", dismissSheet);
     $("btn-close-menu").addEventListener("click", closeSheets);
-    $("sheet-backdrop").addEventListener("click", closeSheets);
+    $("sheet-backdrop").addEventListener("click", dismissSheet);
     $("resume-draft").addEventListener("click", () => {
       const unresolved = unresolvedCreation();
       if (state.submitting || !state.unconfirmed.delete(unresolved?.messageId || state.draftClientMsgId)) return;
@@ -3302,19 +3475,20 @@
       renderComposer();
       $("composer-input").focus();
     });
-    $("btn-clear-bot").addEventListener("click", () => {
-      state.draftClientMsgId = null;
-      state.selectedBot = null;
-      renderComposer();
-    });
+    function checkBotTrigger({ data, target }) {
+      const at = target.selectionStart - 1;
+      if (!target.readOnly && (data === "@" || data === "＠") && target.value[at] === data &&
+          $("sheet-bots").classList.contains("hidden")) openBotsSheet(at);
+    }
+    $("composer-input").addEventListener("compositionend", checkBotTrigger);
     $("composer-input").addEventListener("input", (event) => {
+      const input = event.target;
+      state.botSpans = syncBotSpans(state.composerText, input.value, state.botSpans, input.selectionStart);
+      state.composerText = input.value;
       autoResizeTextarea();
       state.draftClientMsgId = null;
       renderComposer();
-      if (!event.isComposing && ["@", "＠"].includes(event.data)) {
-        const at = event.target.selectionStart - 1;
-        if (!/[a-z0-9._+-]/i.test(event.target.value[at - 1] || "")) openBotsSheet(at);
-      }
+      if (!event.isComposing && event.inputType !== "insertFromPaste") checkBotTrigger(event);
     });
 
     function syncVisible() {
@@ -3370,7 +3544,7 @@
       if (webPreview.back()) return true;
       if (viewer) { closeFile(); return true; }
       if (!$("image-viewer").classList.contains("hidden")) closeImage();
-      else if (!$("sheet-backdrop").classList.contains("hidden")) closeSheets();
+      else if (!$("sheet-backdrop").classList.contains("hidden")) dismissSheet();
       else if (state.currentThreadId) $("btn-back-threads").click();
       else if (pair.classList.contains("active") && pair.classList.contains("manual")) {
         pair.classList.remove("manual");
