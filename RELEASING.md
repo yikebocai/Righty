@@ -10,7 +10,7 @@ The installer embeds `assets/release.pem`. The updater embeds its PKCS#1 represe
 
 ## Local rehearsal on an Apple Silicon Mac
 
-Build on the target Mac architecture with uv and Xcode Command Line Tools. A macOS release build embeds the menu bar app and a self-contained Python 3.12 bridge. The installer creates a per-user LaunchAgent. Debug and Linux builds skip the companion. Run from the project root. The release directory should contain only the current version's assets. The smoke test uses a temporary home, a stub Codex CLI and local files in place of downloads.
+Build on the target Mac architecture with Rust and Xcode Command Line Tools. A macOS release build embeds the Swift menu bar app and Rust bridge. The smoke test uses Python 3. The installer creates a per-user LaunchAgent. Debug and Linux builds skip the companion. Run from the project root. The release directory should contain only the current version's assets. The smoke test uses a temporary home, a stub Codex CLI and local files in place of downloads.
 
 ```sh
 cargo fmt --check
